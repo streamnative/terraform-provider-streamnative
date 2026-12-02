@@ -56,16 +56,23 @@ func TestPulsarClusterReleaseChannelValidation(t *testing.T) {
 
 func TestPulsarClusterPreviewCreate(t *testing.T) {
 	for _, tt := range []struct {
-		name       string
-		channel    string
-		ursa       bool
-		serverless bool
-		admission  string
-		wantError  string
+		name            string
+		channel         string
+		ursa            bool
+		serverless      bool
+		admission       string
+		wantError       string
+		rewriteChannel  bool
+		maintenance     bool
+		dropMaintenance bool
 	}{
 		{name: "classic preview", channel: "pulsar-5.0-preview"},
 		{name: "ursa preview", channel: "pulsar-5.0-preview", ursa: true},
+		{name: "old ursa admission rewrites preview", channel: "pulsar-5.0-preview", ursa: true, rewriteChannel: true, wantError: "API server did not preserve release_channel"},
+		{name: "preview with maintenance window", channel: "pulsar-5.0-preview", maintenance: true},
+		{name: "preview with dropped maintenance window", channel: "pulsar-5.0-preview", maintenance: true, dropMaintenance: true, wantError: "maintenance_window is not enabled"},
 		{name: "classic lts", channel: "lts"},
+		{name: "rapid with maintenance window", channel: "rapid", maintenance: true},
 		{name: "ursa rapid", channel: "rapid", ursa: true},
 		{name: "ursa lts rejected", channel: "lts", ursa: true, wantError: "release_channel must be rapid or pulsar-5.0-preview for ursa engine"},
 		{name: "serverless preview rejected", channel: "pulsar-5.0-preview", serverless: true, wantError: "release_channel must be rapid for serverless instance"},
@@ -90,6 +97,7 @@ func TestPulsarClusterPreviewCreate(t *testing.T) {
 				instance.Spec.Type = cloudv1alpha1.PulsarInstanceTypeServerless
 			}
 			var created *cloudv1alpha1.PulsarCluster
+			dryRuns, realCreates := 0, 0
 			factory := previewTestFactory{config: &rest.Config{
 				Host: "https://cloud.example.test",
 				Transport: previewTestTransport(func(req *http.Request) (*http.Response, error) {
@@ -99,20 +107,32 @@ func TestPulsarClusterPreviewCreate(t *testing.T) {
 					case req.Method == http.MethodGet && req.URL.Path == base+"/pulsarinstances/test-instance":
 						body = instance
 					case req.Method == http.MethodPost && req.URL.Path == base+"/pulsarclusters":
-						created = &cloudv1alpha1.PulsarCluster{}
-						require.NoError(t, json.NewDecoder(req.Body).Decode(created))
-						assert.Equal(t, tt.channel, created.Spec.ReleaseChannel)
-						assert.Equal(t, "test-instance", created.Spec.InstanceName)
-						assert.Empty(t, created.Spec.Broker.Image, "the channel resolves the image on the server")
-						assert.NotContains(t, created.Annotations, "cloud.streamnative.io/use-oxia-as-metadata")
-						assert.NotContains(t, created.Annotations, "cloud.streamnative.io/pulsar-5.0-preview")
+						submitted := &cloudv1alpha1.PulsarCluster{}
+						require.NoError(t, json.NewDecoder(req.Body).Decode(submitted))
+						assert.Equal(t, tt.channel, submitted.Spec.ReleaseChannel)
+						assert.Equal(t, "test-instance", submitted.Spec.InstanceName)
+						assert.Empty(t, submitted.Spec.Broker.Image, "the channel resolves the image on the server")
+						assert.NotContains(t, submitted.Annotations, "cloud.streamnative.io/use-oxia-as-metadata")
+						assert.NotContains(t, submitted.Annotations, "cloud.streamnative.io/pulsar-5.0-preview")
+						if req.URL.Query().Get("dryRun") == metav1.DryRunAll {
+							dryRuns++
+						} else {
+							realCreates++
+							created = submitted
+						}
 						if tt.admission != "" {
 							status = http.StatusForbidden
 							body = &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: "Failure", Reason: metav1.StatusReasonForbidden, Code: http.StatusForbidden, Message: tt.admission}
 						} else {
-							created.Name = "test-cluster"
-							created.Status.Conditions = []cloudv1alpha1.Condition{{Type: "Ready", Status: "True"}}
-							status, body = http.StatusCreated, created
+							if tt.rewriteChannel {
+								submitted.Spec.ReleaseChannel = "rapid"
+							}
+							if tt.dropMaintenance {
+								submitted.Spec.MaintenanceWindow = nil
+							}
+							submitted.Name = "test-cluster"
+							submitted.Status.Conditions = []cloudv1alpha1.Condition{{Type: "Ready", Status: "True"}}
+							status, body = http.StatusCreated, submitted
 						}
 					case req.Method == http.MethodGet && req.URL.Path == base+"/pulsarclusters/test-cluster":
 						require.NotNil(t, created)
@@ -125,23 +145,45 @@ func TestPulsarClusterPreviewCreate(t *testing.T) {
 					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(encoded))), Request: req}, nil
 				}),
 			}}
-			data := schema.TestResourceDataRaw(t, resourcePulsarCluster().Schema, map[string]interface{}{
+			config := map[string]interface{}{
 				"organization": "test-org", "instance_name": "test-instance", "name": "test-cluster",
 				"location": "us-east-2", "release_channel": tt.channel,
-			})
+			}
+			if tt.maintenance {
+				config["maintenance_window"] = []interface{}{map[string]interface{}{
+					"recurrence": "0,6",
+					"window":     []interface{}{map[string]interface{}{"start_time": "00:00", "duration": "1h"}},
+				}}
+			}
+			data := schema.TestResourceDataRaw(t, resourcePulsarCluster().Schema, config)
 			diagnostics := resourcePulsarClusterCreate(context.Background(), data, factory)
 			if tt.wantError != "" {
 				require.True(t, diagnostics.HasError())
 				assert.Contains(t, diagnostics[0].Summary, tt.wantError)
 				assert.Empty(t, data.Id())
-				if tt.admission == "" {
-					assert.Nil(t, created)
-				}
+				assert.Nil(t, created)
+				assert.Zero(t, realCreates, "failed validation must not create a cluster")
 			} else {
 				require.False(t, diagnostics.HasError(), "%+v", diagnostics)
 				assert.Equal(t, "test-org/test-cluster", data.Id())
 				assert.Equal(t, tt.channel, data.Get("release_channel"))
 				assert.Equal(t, "True", data.Get("ready"))
+				assert.Equal(t, 1, realCreates)
+				if tt.channel == pulsar50PreviewReleaseChannel || tt.maintenance {
+					assert.Equal(t, 1, dryRuns, "Preview and maintenance share one admission dry-run")
+				} else {
+					assert.Zero(t, dryRuns, "ordinary channels do not require a dry-run")
+				}
+				if tt.channel == pulsar50PreviewReleaseChannel {
+					// Import starts without the channel from the creation configuration.
+					fresh := schema.TestResourceDataRaw(t, resourcePulsarCluster().Schema, nil)
+					fresh.SetId(data.Id())
+					require.Equal(t, "rapid", fresh.Get("release_channel"))
+					imported, err := resourcePulsarCluster().Importer.StateContext(context.Background(), fresh, factory)
+					require.NoError(t, err)
+					require.Len(t, imported, 1)
+					assert.Equal(t, pulsar50PreviewReleaseChannel, imported[0].Get("release_channel"))
+				}
 			}
 		})
 	}

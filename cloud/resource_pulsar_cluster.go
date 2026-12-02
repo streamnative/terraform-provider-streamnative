@@ -44,6 +44,9 @@ func resourcePulsarCluster() *schema.Resource {
 		UpdateContext: resourcePulsarClusterUpdate,
 		DeleteContext: resourcePulsarClusterDelete,
 		CustomizeDiff: func(ctx context.Context, diff *schema.ResourceDiff, i interface{}) error {
+			if diff.Get("type") == string(cloudv1alpha1.PulsarInstanceTypeServerless) && diff.Get("release_channel") == pulsar50PreviewReleaseChannel {
+				return fmt.Errorf("ERROR_PLAN_PULSAR_CLUSTER: release_channel must be rapid for serverless instance")
+			}
 			oldOrg, _ := diff.GetChange("organization")
 			oldName, newName := diff.GetChange("name")
 			if oldOrg.(string) == "" && oldName.(string) == "" {
@@ -118,7 +121,8 @@ func resourcePulsarCluster() *schema.Resource {
 				Description:  descriptions["release_channel"],
 				ValidateFunc: validateReleaseChannel,
 				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
-					return d.Get("type") == string(cloudv1alpha1.PulsarInstanceTypeServerless)
+					// Keep Preview visible to CustomizeDiff so Serverless plans reject it.
+					return d.Get("type") == string(cloudv1alpha1.PulsarInstanceTypeServerless) && new != pulsar50PreviewReleaseChannel
 				},
 			},
 			"bookie_replicas": {
@@ -649,7 +653,7 @@ func resourcePulsarClusterCreate(ctx context.Context, d *schema.ResourceData, me
 		}
 		pulsarCluster.Annotations["cloud.streamnative.io/sdt-enabled"] = "true"
 	}
-	if diagErr := ensureMaintenanceWindowAcceptedOnDryRun(ctx, clientSet, namespace, pulsarCluster, "CREATE"); diagErr != nil {
+	if diagErr := ensurePulsarClusterConfigurationAcceptedOnDryRun(ctx, clientSet, namespace, pulsarCluster, "CREATE"); diagErr != nil {
 		return diagErr
 	}
 
@@ -1169,7 +1173,7 @@ func resourcePulsarClusterUpdate(ctx context.Context, d *schema.ResourceData, me
 		d.HasChange("compute_unit_per_broker") ||
 		d.HasChange("storage_unit_per_bookie") || changed || displayNameChanged {
 		if d.HasChange("maintenance_window") && hasMaintenanceWindowConfigured(d) {
-			if diagErr := ensureMaintenanceWindowAcceptedOnDryRun(ctx, clientSet, namespace, pulsarCluster, "UPDATE"); diagErr != nil {
+			if diagErr := ensurePulsarClusterConfigurationAcceptedOnDryRun(ctx, clientSet, namespace, pulsarCluster, "UPDATE"); diagErr != nil {
 				return diagErr
 			}
 		}
@@ -1395,14 +1399,15 @@ func validateMaintenanceWindowAccepted(
 	)
 }
 
-func ensureMaintenanceWindowAcceptedOnDryRun(
+func ensurePulsarClusterConfigurationAcceptedOnDryRun(
 	ctx context.Context,
 	clientSet *cloudclient.Clientset,
 	namespace string,
 	pulsarCluster *cloudv1alpha1.PulsarCluster,
 	operation string,
 ) diag.Diagnostics {
-	if pulsarCluster.Spec.MaintenanceWindow == nil {
+	checkPreviewChannel := operation == "CREATE" && pulsarCluster.Spec.ReleaseChannel == pulsar50PreviewReleaseChannel
+	if pulsarCluster.Spec.MaintenanceWindow == nil && !checkPreviewChannel {
 		return nil
 	}
 	var (
@@ -1410,7 +1415,7 @@ func ensureMaintenanceWindowAcceptedOnDryRun(
 		err     error
 	)
 	options := metav1.UpdateOptions{
-		FieldManager: fmt.Sprintf("terraform-%s-maintenance-window-validation", strings.ToLower(operation)),
+		FieldManager: fmt.Sprintf("terraform-%s-configuration-validation", strings.ToLower(operation)),
 		DryRun:       []string{metav1.DryRunAll},
 	}
 	if operation == "CREATE" {
@@ -1422,10 +1427,15 @@ func ensureMaintenanceWindowAcceptedOnDryRun(
 		preview, err = clientSet.CloudV1alpha1().PulsarClusters(namespace).Update(ctx, pulsarCluster, options)
 	}
 	if err != nil {
-		return diag.FromErr(fmt.Errorf("ERROR_VALIDATE_MAINTENANCE_WINDOW_ON_%s_PULSAR_CLUSTER: %w", operation, err))
+		return diag.FromErr(fmt.Errorf("ERROR_VALIDATE_CONFIGURATION_ON_%s_PULSAR_CLUSTER: %w", operation, err))
 	}
-	if err := validateMaintenanceWindowAccepted(pulsarCluster.Spec.MaintenanceWindow, preview.Spec.MaintenanceWindow, operation); err != nil {
-		return diag.FromErr(err)
+	if checkPreviewChannel && preview.Spec.ReleaseChannel != pulsar50PreviewReleaseChannel {
+		return diag.Errorf("ERROR_CREATE_PULSAR_CLUSTER: API server did not preserve release_channel %q (admitted %q); upgrade the API server to support Pulsar 5.0 Preview before creating this cluster", pulsar50PreviewReleaseChannel, preview.Spec.ReleaseChannel)
+	}
+	if pulsarCluster.Spec.MaintenanceWindow != nil {
+		if err := validateMaintenanceWindowAccepted(pulsarCluster.Spec.MaintenanceWindow, preview.Spec.MaintenanceWindow, operation); err != nil {
+			return diag.FromErr(err)
+		}
 	}
 	return nil
 }

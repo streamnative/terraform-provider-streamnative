@@ -14,7 +14,7 @@ Set `release_channel = "pulsar-5.0-preview"` to create a Pulsar 5.0 Preview clus
 
 Before applying, enable both the `oxia` and `pulsar-5.0-preview` organization features and choose an instance that already uses Oxia metadata. Enabling a feature does not migrate an existing ZooKeeper-backed instance to Oxia. New Classic instances retain the existing organization and pool Oxia checks; Ursa retains its existing metadata selection behavior.
 
-The API Server validates feature enrollment and the instance's metadata configuration when the cluster is created. Terraform passes the channel to the API Server; it does not enable features, inject preview or metadata annotations, or pin an image. The channel supplies the image version. API validation errors are returned by `terraform apply`.
+The API Server validates feature enrollment and the instance's metadata configuration when the cluster is created. Terraform passes the channel to the API Server; it does not enable features, inject preview or metadata annotations, or pin an image. The channel supplies the image version. API validation errors are returned by `terraform apply`. Before creating a Preview cluster, the provider uses an admission dry-run to verify that the API Server preserves the requested channel. Older servers that silently rewrite Ursa Preview to Rapid are rejected before any cluster is created.
 
 Existing Terraform behavior is unchanged: `release_channel` cannot be updated in place. A cluster imported with this channel retains it in Terraform state.
 
