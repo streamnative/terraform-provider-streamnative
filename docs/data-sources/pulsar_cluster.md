@@ -46,7 +46,7 @@ description: |-
 - `pulsar_tls_service_urls` (List of String) The service url of the pulsar cluster, use it to produce and consume message. There'll be multiple service urls if the cluster attached with multiple gateways
 - `pulsar_version` (String) The version of the pulsar cluster
 - `ready` (String) Pulsar cluster is ready, it will be set to 'True' after the cluster is ready
-- `release_channel` (String) The release channel of the pulsar cluster subscribe to, it must to be lts or rapid, default rapid
+- `release_channel` (String) The Pulsar cluster release channel: lts, rapid or pulsar-5.0-preview. Defaults to rapid. Pulsar 5.0 Preview requires the organization Oxia and Pulsar 5.0 Preview features and an Oxia-backed instance; it is unavailable for serverless instances.
 - `storage_unit` (Number, Deprecated) storage unit per bookie, 1 storage unit is 2 cpu and 8gb memory
 - `storage_unit_per_broker` (Number) storage unit per bookie, 1 storage unit is 2 cpu and 8gb memory
 - `table_format` (String) The table format used by the pulsar cluster (iceberg, delta, or none)

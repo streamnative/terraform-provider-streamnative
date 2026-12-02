@@ -35,6 +35,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+const pulsar50PreviewReleaseChannel = "pulsar-5.0-preview"
+
 func resourcePulsarCluster() *schema.Resource {
 	return &schema.Resource{
 		CreateContext: resourcePulsarClusterCreate,
@@ -539,11 +541,13 @@ func resourcePulsarClusterCreate(ctx context.Context, d *schema.ResourceData, me
 			}
 		}
 	}
-	if ursaEnabled || pulsarInstance.IsServerless() {
-		if pulsarCluster.Spec.ReleaseChannel != "" && pulsarCluster.Spec.ReleaseChannel != "rapid" {
-			return diag.FromErr(fmt.Errorf("ERROR_CREATE_PULSAR_CLUSTER: " +
-				"release_channel must be rapid for ursa engine or serverless instance"))
-		}
+	if pulsarInstance.IsServerless() && releaseChannel != "" && releaseChannel != "rapid" {
+		return diag.FromErr(fmt.Errorf("ERROR_CREATE_PULSAR_CLUSTER: " +
+			"release_channel must be rapid for serverless instance"))
+	}
+	if ursaEnabled && releaseChannel != "" && releaseChannel != "rapid" && releaseChannel != pulsar50PreviewReleaseChannel {
+		return diag.FromErr(fmt.Errorf("ERROR_CREATE_PULSAR_CLUSTER: " +
+			"release_channel must be rapid or pulsar-5.0-preview for ursa engine"))
 	}
 	if !ursaEnabled && !pulsarInstance.IsServerless() {
 		pulsarCluster.Spec.BookKeeper = bookkeeper
