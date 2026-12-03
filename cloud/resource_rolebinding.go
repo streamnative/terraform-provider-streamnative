@@ -10,8 +10,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	cloudclient "github.com/streamnative/cloud-api-server/pkg/client/clientset_generated/clientset"
+	featureutil "github.com/streamnative/cloud-api-server/pkg/util/feature"
 	"github.com/streamnative/terraform-provider-streamnative/cloud/rbac"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -83,6 +84,14 @@ func resourceRoleBinding() *schema.Resource {
 				Type:        schema.TypeList,
 				Optional:    true,
 				Description: descriptions["rolebinding_service_account_names"],
+				Elem: &schema.Schema{
+					Type: schema.TypeString,
+				},
+			},
+			"identity_pool_names": {
+				Type:        schema.TypeList,
+				Optional:    true,
+				Description: descriptions["rolebinding_identity_pool_names"],
 				Elem: &schema.Schema{
 					Type: schema.TypeString,
 				},
@@ -174,6 +183,20 @@ func resourceRoleBinding() *schema.Resource {
 	}
 }
 
+func checkRoleBindingOIDCFeature(ctx context.Context, clientSet *cloudclient.Clientset, organization string) error {
+	org, err := clientSet.CloudV1alpha1().Organizations().Get(ctx, organization, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read organization %q to check pulsar-oidc: %w", organization, err)
+	}
+	if !featureutil.CheckFeatureWithCloudFeatureFallback(
+		ctx, &featureutil.TypedFeatureClient{CloudClient: clientSet}, organization,
+		org.Spec.CloudFeature, "PulsarOIDC", "pulsar-oidc", &org.CreationTimestamp,
+	) {
+		return fmt.Errorf("organization %q must enable pulsar-oidc before creating or updating IdentityPool role bindings", organization)
+	}
+	return nil
+}
+
 func resourceRoleBindingCreate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	namespace := d.Get("organization").(string)
 	name := d.Get("name").(string)
@@ -181,12 +204,19 @@ func resourceRoleBindingCreate(ctx context.Context, d *schema.ResourceData, m in
 	predefinedRoleName := d.Get("cluster_role_name").(string)
 	serviceAccountNames := d.Get("service_account_names").([]interface{})
 	userNames := d.Get("user_names").([]interface{})
+	identityPoolNames := d.Get("identity_pool_names").([]interface{})
 	resourceNameRestriction := d.Get("resource_name_restriction").([]interface{})
 
 	clientSet, err := getClientSet(getFactoryFromMeta(m))
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_INIT_CLIENT_ON_CREATE_ROLEBINDING: %w", err))
 	}
+	if len(identityPoolNames) > 0 {
+		if err := checkRoleBindingOIDCFeature(ctx, clientSet, namespace); err != nil {
+			return diag.FromErr(err)
+		}
+	}
+
 	rb := &v1alpha1.RoleBinding{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "RoleBinding",
@@ -226,6 +256,14 @@ func resourceRoleBindingCreate(ctx context.Context, d *schema.ResourceData, m in
 				Kind:     "User",
 			})
 		}
+	}
+
+	for _, identityPoolName := range identityPoolNames {
+		rb.Spec.Subjects = append(rb.Spec.Subjects, v1alpha1.Subject{
+			APIGroup: "cloud.streamnative.io",
+			Name:     identityPoolName.(string),
+			Kind:     "IdentityPool",
+		})
 	}
 
 	if resourceNameRestriction != nil && len(resourceNameRestriction) > 0 {
@@ -283,6 +321,7 @@ func resourceRoleBindingUpdate(ctx context.Context, d *schema.ResourceData, m in
 	namespace := d.Get("organization").(string)
 	name := d.Get("name").(string)
 	userNames := d.Get("user_names").([]interface{})
+	identityPoolNames := d.Get("identity_pool_names").([]interface{})
 	clientSet, err := getClientSet(getFactoryFromMeta(m))
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_INIT_CLIENT_ON_READ_ROLEBINDING: %w", err))
@@ -290,6 +329,12 @@ func resourceRoleBindingUpdate(ctx context.Context, d *schema.ResourceData, m in
 	roleBinding, err := clientSet.CloudV1alpha1().RoleBindings(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_READ_ROLEBINDING: %w", err))
+	}
+
+	if len(identityPoolNames) > 0 {
+		if err := checkRoleBindingOIDCFeature(ctx, clientSet, namespace); err != nil {
+			return diag.FromErr(err)
+		}
 	}
 
 	serviceAccountNames := d.Get("service_account_names").([]interface{})
@@ -313,6 +358,14 @@ func resourceRoleBindingUpdate(ctx context.Context, d *schema.ResourceData, m in
 				Kind:     "User",
 			})
 		}
+	}
+
+	for _, identityPoolName := range identityPoolNames {
+		roleBinding.Spec.Subjects = append(roleBinding.Spec.Subjects, v1alpha1.Subject{
+			APIGroup: "cloud.streamnative.io",
+			Name:     identityPoolName.(string),
+			Kind:     "IdentityPool",
+		})
 	}
 
 	conditionSet(namespace, d, roleBinding)
@@ -339,41 +392,7 @@ func resourceRoleBindingUpdate(ctx context.Context, d *schema.ResourceData, m in
 }
 
 func resourceRoleBindingRead(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
-	namespace := d.Get("organization").(string)
-	name := d.Get("name").(string)
-	clientSet, err := getClientSet(getFactoryFromMeta(m))
-	if err != nil {
-		return diag.FromErr(fmt.Errorf("ERROR_INIT_CLIENT_ON_READ_ROLEBINDING: %w", err))
-	}
-
-	roleBinding, err := clientSet.CloudV1alpha1().RoleBindings(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			d.SetId("")
-			return nil
-		}
-		return diag.FromErr(fmt.Errorf("ERROR_READ_ROLEBINDING: %w", err))
-	}
-	if err = d.Set("organization", namespace); err != nil {
-		return diag.FromErr(fmt.Errorf("ERROR_SET_ORGANIZATION: %w", err))
-	}
-	if err = d.Set("name", roleBinding.Name); err != nil {
-		return diag.FromErr(fmt.Errorf("ERROR_SET_NAME: %w", err))
-	}
-	if err = d.Set("ready", false); err != nil {
-		return diag.FromErr(fmt.Errorf("ERROR_SET_READY: %w", err))
-	}
-	if len(roleBinding.Status.Conditions) >= 1 {
-		for _, condition := range roleBinding.Status.Conditions {
-			if condition.Type == "Ready" && condition.Status == "True" {
-				if err = d.Set("ready", true); err != nil {
-					return diag.FromErr(fmt.Errorf("ERROR_SET_READY: %w", err))
-				}
-			}
-		}
-	}
-	d.SetId(fmt.Sprintf("%s/%s", roleBinding.Namespace, roleBinding.Name))
-	return nil
+	return readRoleBinding(ctx, d, m, true)
 }
 
 func conditionSet(organization string, d *schema.ResourceData, binding *v1alpha1.RoleBinding) {
