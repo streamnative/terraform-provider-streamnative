@@ -16,7 +16,9 @@ package cloud
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -41,6 +43,10 @@ func resourceOIDCProvider() *schema.Resource {
 			StateContext: schema.ImportStatePassthroughContext,
 		},
 		CustomizeDiff: func(_ context.Context, d *schema.ResourceDiff, _ interface{}) error {
+			if d.Get("delete_with_cloud_environment").(bool) && d.NewValueKnown("cloud_environment_name") &&
+				d.Get("cloud_environment_name").(string) == "" {
+				return fmt.Errorf("delete_with_cloud_environment requires cloud_environment_name")
+			}
 			if d.Id() != "" && d.Get("cloud_environment_name").(string) != "" && d.HasChange("discovery_url") {
 				return d.ForceNew("discovery_url")
 			}
@@ -77,6 +83,12 @@ func resourceOIDCProvider() *schema.Resource {
 				Optional:    true,
 				ForceNew:    true,
 				Description: "The CloudEnvironment to enroll for data-plane agent authentication. The environment and its same-name PoolMember must already exist in the organization.",
+			},
+			"delete_with_cloud_environment": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Default:     false,
+				Description: "Allow the AWS self-hosted CloudEnvironment controller to delete this OIDC provider during environment teardown. Requires cloud_environment_name and a Cloud API deployment that supports this cleanup. Defaults to false.",
 			},
 		},
 	}
@@ -152,6 +164,9 @@ func resourceOIDCProviderRead(ctx context.Context, d *schema.ResourceData, meta 
 }
 
 func resourceOIDCProviderUpdate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	if !d.HasChanges("description", "discovery_url") {
+		return nil
+	}
 	providers, err := oidcProviders(meta, d.Get("organization").(string))
 	if err != nil {
 		return diag.FromErr(err)
@@ -175,7 +190,8 @@ func resourceOIDCProviderUpdate(ctx context.Context, d *schema.ResourceData, met
 }
 
 func resourceOIDCProviderDelete(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	providers, err := oidcProviders(meta, d.Get("organization").(string))
+	organization := d.Get("organization").(string)
+	providers, err := oidcProviders(meta, organization)
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -185,6 +201,16 @@ func resourceOIDCProviderDelete(ctx context.Context, d *schema.ResourceData, met
 		return nil
 	}
 	if err != nil {
+		environment := d.Get("cloud_environment_name").(string)
+		if d.Get("delete_with_cloud_environment").(bool) && environment != "" &&
+			oidcProviderDeleteBlockedByEnvironment(err, name, organization+"/"+environment) {
+			return diag.Diagnostics{{
+				Severity: diag.Warning,
+				Summary:  "OIDC provider deletion delegated to the CloudEnvironment",
+				Detail: fmt.Sprintf("Terraform is removing OIDC provider %s from state. The CloudEnvironment controller is responsible for deleting it during teardown of %s/%s. Cloud API response: %s",
+					d.Id(), organization, environment, err),
+			}}
+		}
 		return diag.FromErr(fmt.Errorf("delete OIDC provider %s: %w", d.Id(), err))
 	}
 	// Managed providers can have finalizers. Wait for the name to become available for replacement.
@@ -199,6 +225,29 @@ func resourceOIDCProviderDelete(ctx context.Context, d *schema.ResourceData, met
 		return diag.FromErr(fmt.Errorf("wait for OIDC provider %s to be deleted: %w", d.Id(), err))
 	}
 	return nil
+}
+
+func oidcProviderDeleteBlockedByEnvironment(err error, name, environment string) bool {
+	var apiStatus apierrors.APIStatus
+	if !errors.As(err, &apiStatus) {
+		return false
+	}
+	status := apiStatus.Status()
+	if status.Code != http.StatusForbidden || status.Reason != metav1.StatusReasonForbidden {
+		return false
+	}
+	resource := v1alpha1.SchemeGroupVersion.WithResource("oidcproviders").GroupResource()
+	message, ok := strings.CutPrefix(status.Message, fmt.Sprintf("%s %q is forbidden: ", resource, name))
+	if !ok {
+		return false
+	}
+	switch message {
+	case "OIDCProvider is still associated with CloudEnvironment " + environment,
+		"OIDCProvider is still used by PoolMember " + environment,
+		"PoolMember " + environment + " still has DataPlaneDesiredState records":
+		return true
+	}
+	return false
 }
 
 func setOIDCProviderState(d *schema.ResourceData, provider *unstructured.Unstructured) diag.Diagnostics {

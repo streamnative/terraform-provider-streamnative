@@ -17,15 +17,21 @@ package cloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 )
@@ -121,6 +127,142 @@ func TestOIDCProviderDiscoveryURLChange(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, diff.Attributes, "discovery_url")
 			assert.Equal(t, environment != "", diff.Attributes["discovery_url"].RequiresNew)
+		})
+	}
+}
+
+func TestOIDCProviderConfigureDeletionDelegation(t *testing.T) {
+	resource := resourceOIDCProvider()
+	config := map[string]interface{}{
+		"organization":                  "o-example",
+		"name":                          "customer-eks",
+		"discovery_url":                 "https://oidc.eks.us-east-2.amazonaws.com/id/EXAMPLE",
+		"delete_with_cloud_environment": true,
+	}
+	_, err := resource.SimpleDiff(t.Context(), nil, terraform.NewResourceConfigRaw(config), nil)
+	require.ErrorContains(t, err, "delete_with_cloud_environment requires cloud_environment_name")
+
+	config["cloud_environment_name"] = "customer-a"
+	state := &terraform.InstanceState{
+		ID: "o-example/customer-eks",
+		Attributes: map[string]string{
+			"id":                            "o-example/customer-eks",
+			"organization":                  "o-example",
+			"name":                          "customer-eks",
+			"discovery_url":                 "https://oidc.eks.us-east-2.amazonaws.com/id/EXAMPLE",
+			"cloud_environment_name":        "customer-a",
+			"delete_with_cloud_environment": "true",
+		},
+	}
+	config["delete_with_cloud_environment"] = false
+	diff, err := resource.SimpleDiff(t.Context(), state, terraform.NewResourceConfigRaw(config), nil)
+	require.NoError(t, err)
+	require.False(t, diff.RequiresNew())
+	result, diags := resource.Apply(t.Context(), state, diff, nil)
+	require.Empty(t, diags)
+	require.NotNil(t, result)
+	assert.Equal(t, "false", result.Attributes["delete_with_cloud_environment"])
+}
+
+func TestOIDCProviderDelete(t *testing.T) {
+	const organization = "o-example"
+	const name = "customer-eks"
+	const environment = "customer-a"
+	const resourceID = organization + "/" + name
+	const associated = "OIDCProvider is still associated with CloudEnvironment " + organization + "/" + environment
+	groupResource := k8sschema.GroupResource{Group: "cloud.streamnative.io", Resource: "oidcproviders"}
+	forbidden := func(message string) *apierrors.StatusError {
+		return apierrors.NewForbidden(groupResource, name, errors.New(message))
+	}
+	notFound := apierrors.NewNotFound(groupResource, name)
+	for _, tc := range []struct {
+		name         string
+		status       *apierrors.StatusError
+		optOut       bool
+		unassociated bool
+		wantWarning  bool
+		wantError    bool
+		wantPoll     bool
+	}{
+		{name: "active environment", status: forbidden(associated), wantWarning: true},
+		{name: "pool member", status: forbidden("OIDCProvider is still used by PoolMember o-example/customer-a"), wantWarning: true},
+		{name: "desired state cleanup", status: forbidden("PoolMember o-example/customer-a still has DataPlaneDesiredState records"), wantWarning: true},
+		{name: "opt-in absent", status: forbidden(associated), optOut: true, wantError: true},
+		{name: "environment absent", status: forbidden(associated), unassociated: true, wantError: true},
+		{name: "other environment", status: forbidden("OIDCProvider is still associated with CloudEnvironment o-example/customer-ab"), wantError: true},
+		{name: "IdentityPool reference", status: forbidden("OIDCProvider is still referenced by IdentityPool o-example/identity"), wantError: true},
+		{name: "authorization denied", status: forbidden("User cannot delete resource oidcproviders"), wantError: true},
+		{name: "wrong status code", status: apierrors.NewConflict(groupResource, name, errors.New(associated)), wantError: true},
+		{name: "already deleted", status: notFound},
+		{name: "delete accepted", wantPoll: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deleteRequests, getRequests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/apis/cloud.streamnative.io/v1alpha1/namespaces/"+organization+"/oidcproviders/"+name, r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				var status metav1.Status
+				switch r.Method {
+				case http.MethodDelete:
+					deleteRequests.Add(1)
+					if tc.status != nil {
+						status = tc.status.ErrStatus
+					} else {
+						status = metav1.Status{Status: metav1.StatusSuccess, Code: http.StatusOK}
+					}
+				case http.MethodGet:
+					getRequests.Add(1)
+					status = notFound.ErrStatus
+				default:
+					t.Errorf("unexpected method %s", r.Method)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				status.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+				w.WriteHeader(int(status.Code))
+				assert.NoError(t, json.NewEncoder(w).Encode(status))
+			}))
+			t.Cleanup(server.Close)
+			factory := oidcProviderTestFactory{config: &rest.Config{Host: server.URL}}
+			state := &terraform.InstanceState{
+				ID: resourceID,
+				Attributes: map[string]string{
+					"id":            resourceID,
+					"organization":  organization,
+					"name":          name,
+					"discovery_url": "https://oidc.eks.us-east-2.amazonaws.com/id/EXAMPLE",
+				},
+			}
+			if !tc.unassociated {
+				state.Attributes["cloud_environment_name"] = environment
+			}
+			if !tc.optOut {
+				state.Attributes["delete_with_cloud_environment"] = "true"
+			}
+
+			result, diags := resourceOIDCProvider().Apply(t.Context(), state, &terraform.InstanceDiff{Destroy: true}, factory)
+
+			assert.EqualValues(t, 1, deleteRequests.Load())
+			if tc.wantPoll {
+				assert.EqualValues(t, 1, getRequests.Load())
+			} else {
+				assert.Zero(t, getRequests.Load())
+			}
+			switch {
+			case tc.wantError:
+				require.True(t, diags.HasError(), "%v", diags)
+				require.NotNil(t, result)
+				assert.Equal(t, resourceID, result.ID)
+			case tc.wantWarning:
+				require.False(t, diags.HasError(), "%v", diags)
+				require.Len(t, diags, 1)
+				assert.Equal(t, diag.Warning, diags[0].Severity)
+				assert.Contains(t, diags[0].Detail, tc.status.ErrStatus.Message)
+				assert.Nil(t, result)
+			default:
+				assert.Empty(t, diags)
+				assert.Nil(t, result)
+			}
 		})
 	}
 }
