@@ -163,6 +163,14 @@ func init() {
 		"default_gateway_private_service": "The private service configuration of the pulsar gateway, only can be configured when access is private",
 		"default_gateway_allowed_ids": "The whitelist of the private service, only can be configured when access is private." +
 			"They are account ids in AWS, the project names in GCP, and the subscription ids in Azure",
+		"cloud_environment_self_hosted": "Values for a self-hosted data plane of the cloud environment. " +
+			"It is empty for other cloud environments and until the cloud environment is provisioned",
+		"self_hosted_vm_tenant_id":           "The metrics tenant ID of the cloud environment",
+		"self_hosted_vminsert_url":           "The URL to which the data plane sends metrics",
+		"self_hosted_vminsert_audience":      "The token audience for the metrics URL",
+		"self_hosted_loki_bucket":            "The bucket for the logs of the data plane",
+		"self_hosted_loki_bucket_region":     "The region of the log bucket",
+		"self_hosted_loki_bucket_account_id": "The AWS account ID that owns the log bucket",
 		"default_gateway_private_service_ids": "The private service ids are ids are service names of PrivateLink in AWS, " +
 			"the ids of Private Service Attachment in GCP, " +
 			"and the aliases of PrivateLinkService in Azure.",
