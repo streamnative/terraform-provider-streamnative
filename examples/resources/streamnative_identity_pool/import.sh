@@ -1,0 +1,1 @@
+terraform import streamnative_identity_pool.workload o-example/production-workloads
