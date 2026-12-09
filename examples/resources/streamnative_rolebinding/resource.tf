@@ -1,5 +1,4 @@
-# Requires an existing identity pool and the organization's pulsar-oidc feature enabled.
-# Reading, importing and deleting existing bindings do not require the feature to be enabled.
+# Requires an existing identity pool in the organization.
 resource "streamnative_rolebinding" "workload_producer" {
   organization        = "o-example"
   name                = "workload-producer"

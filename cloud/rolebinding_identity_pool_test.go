@@ -54,8 +54,6 @@ func TestRoleBindingIdentityPoolLifecycle(t *testing.T) {
 					var body interface{}
 					status := http.StatusOK
 					switch {
-					case req.Method == http.MethodGet && req.URL.Path == "/apis/cloud.streamnative.io/v1alpha1/organizations/test-org":
-						body = &v1alpha1.Organization{Spec: v1alpha1.OrganizationSpec{CloudFeature: map[string]bool{"PulsarOIDC": true}}}
 					case req.Method == http.MethodPost && req.URL.Path == path,
 						req.Method == http.MethodPut && req.URL.Path == path+"/test-binding":
 						stored = &v1alpha1.RoleBinding{}
@@ -154,11 +152,7 @@ func TestRoleBindingIdentityPoolLifecycle(t *testing.T) {
 			deleted.SetId("test-org/test-binding")
 			require.False(t, resource.ReadContext(ctx, deleted, factory).HasError())
 			assert.Empty(t, deleted.Id())
-			if len(tt.pools) == 0 {
-				assert.Equal(t, "POST "+path, requests[0])
-			} else {
-				assert.Equal(t, "GET /apis/cloud.streamnative.io/v1alpha1/organizations/test-org", requests[0])
-			}
+			assert.Equal(t, "POST "+path, requests[0])
 			assert.Contains(t, requests, "DELETE "+path+"/test-binding")
 		})
 	}
@@ -190,147 +184,7 @@ func TestRoleBindingReadClearsRemovedSubjectsAndReady(t *testing.T) {
 	}
 }
 
-func TestRoleBindingOIDCFeature(t *testing.T) {
-	boolValue := func(value bool) *bool { return &value }
-	boundary := metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	older := metav1.NewTime(boundary.Add(-time.Second))
-	newer := metav1.NewTime(boundary.Add(time.Second))
-	for _, tt := range []struct {
-		name           string
-		legacy         map[string]bool
-		phase          v1alpha1.FeaturePhase
-		gate           *bool
-		gatePresent    bool
-		defaultEnabled *bool
-		since          *metav1.Time
-		created        metav1.Time
-		missingFeature bool
-		orgDenied      bool
-		featureDenied  bool
-		gateDenied     bool
-		allowed        bool
-	}{
-		{name: "legacy enabled overrides disabled gate", legacy: map[string]bool{"PulsarOIDC": true}, gate: boolValue(false), allowed: true},
-		{name: "legacy enabled needs no feature read", legacy: map[string]bool{"PulsarOIDC": true}, featureDenied: true, allowed: true},
-		{name: "legacy disabled overrides enabled gate", legacy: map[string]bool{"PulsarOIDC": false}, gate: boolValue(true)},
-		{name: "new gate enabled", gate: boolValue(true), allowed: true},
-		{name: "unrelated legacy flag does not override", legacy: map[string]bool{"AuthV2": true}, gate: boolValue(true), allowed: true},
-		{name: "new gate disabled overrides phase", phase: v1alpha1.FeaturePhaseGA_OptOut, gate: boolValue(false)},
-		{name: "preview defaults off"},
-		{name: "GA opt in defaults off", phase: v1alpha1.FeaturePhaseGA_OptIn},
-		{name: "GA opt out defaults on", phase: v1alpha1.FeaturePhaseGA_OptOut, allowed: true},
-		{name: "GA always on ignores gate", phase: v1alpha1.FeaturePhaseGA_AlwaysOn, gate: boolValue(false), allowed: true},
-		{name: "nil gate enabled uses phase default", phase: v1alpha1.FeaturePhaseGA_OptOut, gatePresent: true, allowed: true},
-		{name: "new organization gets timed default", defaultEnabled: boolValue(true), since: &boundary, created: newer, allowed: true},
-		{name: "organization at boundary gets timed default", defaultEnabled: boolValue(true), since: &boundary, created: boundary, allowed: true},
-		{name: "old organization keeps preview default", defaultEnabled: boolValue(true), since: &boundary, created: older},
-		{name: "timed opt out overrides GA default", phase: v1alpha1.FeaturePhaseGA_OptOut, defaultEnabled: boolValue(false), since: &boundary, created: newer},
-		{name: "old organization keeps GA default", phase: v1alpha1.FeaturePhaseGA_OptOut, defaultEnabled: boolValue(false), since: &boundary, created: older, allowed: true},
-		{name: "explicit gate overrides timed default", gate: boolValue(false), defaultEnabled: boolValue(true), since: &boundary, created: newer},
-		{name: "missing feature rejects enabled gate", missingFeature: true, gate: boolValue(true)},
-		{name: "organization read denied", orgDenied: true},
-		{name: "feature read denied", featureDenied: true},
-		{name: "preview gate read denied", gateDenied: true},
-	} {
-		for _, operation := range []string{"create", "update"} {
-			t.Run(tt.name+"/"+operation, func(t *testing.T) {
-				const base = "/apis/cloud.streamnative.io/v1alpha1"
-				const bindingPath = base + "/namespaces/test-org/rolebindings"
-				stored := &v1alpha1.RoleBinding{
-					ObjectMeta: metav1.ObjectMeta{Name: "test-binding", Namespace: "test-org"},
-					Spec: v1alpha1.RoleBindingSpec{
-						RoleRef:  v1alpha1.RoleRef{APIGroup: "cloud.streamnative.io", Kind: "ClusterRole", Name: "topic-producer"},
-						Subjects: []v1alpha1.Subject{{APIGroup: "cloud.streamnative.io", Kind: "IdentityPool", Name: "old-pool"}},
-					},
-				}
-				var requests []string
-				writes := 0
-				factory := apiKeyTestFactory{config: &rest.Config{Host: "https://cloud.example.test", Transport: apiKeyTestTransport(func(req *http.Request) (*http.Response, error) {
-					requests = append(requests, req.Method+" "+req.URL.Path)
-					status := http.StatusOK
-					var body interface{}
-					switch {
-					case req.Method == http.MethodGet && req.URL.Path == base+"/organizations/test-org":
-						if tt.orgDenied {
-							status = http.StatusForbidden
-						} else {
-							body = &v1alpha1.Organization{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: tt.created}, Spec: v1alpha1.OrganizationSpec{CloudFeature: tt.legacy}}
-						}
-					case req.Method == http.MethodGet && req.URL.Path == base+"/features/pulsar-oidc":
-						if tt.featureDenied {
-							status = http.StatusForbidden
-						} else if tt.missingFeature {
-							status = http.StatusNotFound
-						} else {
-							phase := tt.phase
-							if phase == "" {
-								phase = v1alpha1.FeaturePhasePublicPreview
-							}
-							body = &v1alpha1.Feature{Spec: v1alpha1.FeatureSpec{Phase: phase, DefaultEnabled: tt.defaultEnabled, DefaultEnabledSince: tt.since}}
-						}
-					case req.Method == http.MethodGet && req.URL.Path == base+"/namespaces/test-org/featuregates/pulsar-oidc":
-						if tt.gateDenied {
-							status = http.StatusForbidden
-						} else if tt.gate == nil && !tt.gatePresent {
-							status = http.StatusNotFound
-						} else {
-							body = &v1alpha1.FeatureGate{Spec: v1alpha1.FeatureGateSpec{Feature: "pulsar-oidc", Enabled: tt.gate}}
-						}
-					case req.Method == http.MethodGet && req.URL.Path == bindingPath+"/test-binding":
-						body = stored
-					case req.Method == http.MethodPost && req.URL.Path == bindingPath,
-						req.Method == http.MethodPut && req.URL.Path == bindingPath+"/test-binding":
-						writes++
-						stored = &v1alpha1.RoleBinding{}
-						require.NoError(t, json.NewDecoder(req.Body).Decode(stored))
-						stored.Status.Conditions = []v1alpha1.Condition{{Type: "Ready", Status: "True"}}
-						body = stored
-					default:
-						t.Fatalf("unexpected request: %s %s", req.Method, req.URL.Path)
-					}
-					if status == http.StatusForbidden {
-						body = &metav1.Status{Status: "Failure", Reason: metav1.StatusReasonForbidden, Code: http.StatusForbidden, Message: "read denied"}
-					} else if status == http.StatusNotFound {
-						body = &metav1.Status{Status: "Failure", Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound}
-					}
-					encoded, err := json.Marshal(body)
-					require.NoError(t, err)
-					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(encoded))), Request: req}, nil
-				})}}
-				resource := resourceRoleBinding()
-				data := schema.TestResourceDataRaw(t, resource.Schema, map[string]interface{}{
-					"organization": "test-org", "name": "test-binding", "cluster_role_name": "topic-producer", "identity_pool_names": []interface{}{"new-pool"},
-				})
-				callback := resource.CreateContext
-				if operation == "update" {
-					callback = schema.CreateContextFunc(resource.UpdateContext)
-				}
-				diagnostics := callback(context.Background(), data, factory)
-				if tt.allowed {
-					require.False(t, diagnostics.HasError(), "%+v", diagnostics)
-					assert.Equal(t, 1, writes)
-					assert.Contains(t, stored.Spec.Subjects, v1alpha1.Subject{APIGroup: "cloud.streamnative.io", Kind: "IdentityPool", Name: "new-pool"})
-				} else {
-					require.True(t, diagnostics.HasError())
-					assert.Zero(t, writes)
-					if tt.orgDenied {
-						assert.Contains(t, diagnostics[0].Summary, "read organization")
-					} else {
-						assert.Contains(t, diagnostics[0].Summary, "must enable pulsar-oidc")
-					}
-				}
-				if _, explicit := tt.legacy["PulsarOIDC"]; explicit {
-					for _, request := range requests {
-						assert.NotContains(t, request, "/features/")
-						assert.NotContains(t, request, "/featuregates/")
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestRoleBindingExistingSubjectsDoNotRequireOIDCFeature(t *testing.T) {
+func TestRoleBindingDoesNotRequireOIDCFeature(t *testing.T) {
 	for _, denied := range []bool{false, true} {
 		t.Run("feature-read-denied="+map[bool]string{false: "false", true: "true"}[denied], func(t *testing.T) {
 			binding := &v1alpha1.RoleBinding{
@@ -384,12 +238,17 @@ func TestRoleBindingExistingSubjectsDoNotRequireOIDCFeature(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, resource.DeleteContext(context.Background(), imported, factory).HasError())
 
+			// Identity pool creation and updates must not read organization or feature settings.
+			require.False(t, resource.UpdateContext(context.Background(), data, factory).HasError())
+			require.False(t, resource.CreateContext(context.Background(), data, factory).HasError())
+			assert.Contains(t, binding.Spec.Subjects, v1alpha1.Subject{APIGroup: "cloud.streamnative.io", Kind: "IdentityPool", Name: "existing-pool"})
+
 			// Plain bindings and removal of the last pool subject must not need feature permissions.
 			require.NoError(t, data.Set("identity_pool_names", []interface{}{}))
 			require.NoError(t, data.Set("service_account_names", []interface{}{"existing-sa"}))
 			require.False(t, resource.UpdateContext(context.Background(), data, factory).HasError())
 			require.False(t, resource.CreateContext(context.Background(), data, factory).HasError())
-			assert.Equal(t, 2, writes)
+			assert.Equal(t, 4, writes)
 			assert.Zero(t, featureReads)
 		})
 	}
