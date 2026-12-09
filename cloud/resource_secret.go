@@ -17,6 +17,7 @@ package cloud
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -25,6 +26,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	cloudapi "github.com/streamnative/cloud-api-server/pkg/apis/cloud"
 	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
 )
 
@@ -102,6 +104,7 @@ func resourceSecret() *schema.Resource {
 			"string_data": {
 				Type:         schema.TypeMap,
 				Optional:     true,
+				Computed:     true,
 				Sensitive:    true,
 				ForceNew:     true,
 				AtLeastOneOf: []string{"data", "string_data"},
@@ -149,7 +152,7 @@ func resourceSecretRead(ctx context.Context, d *schema.ResourceData, meta interf
 		return diag.FromErr(fmt.Errorf("ERROR_READ_SECRET: %w", err))
 	}
 
-	return setSecretState(d, secret)
+	return setManagedSecretState(d, secret)
 }
 
 func resourceSecretUpdate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
@@ -239,7 +242,12 @@ func applySecretPlan(secret *v1alpha1.Secret, d *schema.ResourceData, includeUns
 		}
 	}
 
-	if includeUnset || d.HasChange("data") {
+	// Both secret inputs can be populated in state. Only send configured inputs.
+	config := d.GetRawConfig()
+	if config.IsNull() {
+		return
+	}
+	if (includeUnset || d.HasChange("data")) && !config.GetAttr("data").IsNull() {
 		if dataRaw, ok := d.GetOk("data"); ok {
 			secret.Data = convertToStringMap(dataRaw.(map[string]interface{}))
 		} else {
@@ -247,13 +255,37 @@ func applySecretPlan(secret *v1alpha1.Secret, d *schema.ResourceData, includeUns
 		}
 	}
 
-	if includeUnset || d.HasChange("string_data") {
+	if (includeUnset || d.HasChange("string_data")) && !config.GetAttr("string_data").IsNull() {
 		if stringDataRaw, ok := d.GetOk("string_data"); ok {
 			secret.StringData = convertToStringMap(stringDataRaw.(map[string]interface{}))
 		} else {
 			secret.StringData = nil
 		}
 	}
+}
+
+func setManagedSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag.Diagnostics {
+	stringData, hasStringData := d.GetOk("string_data")
+	if !hasStringData && isPlaintextSecretForMigration(secret) {
+		if data, ok := d.GetOk("data"); ok && maps.Equal(convertToStringMap(data.(map[string]interface{})), secret.Data) {
+			stringData, hasStringData = data, true
+		}
+	}
+	if hasStringData {
+		if err := d.Set("string_data", stringData); err != nil {
+			return diag.FromErr(fmt.Errorf("ERROR_SET_STRING_DATA: %w", err))
+		}
+	}
+	return setSecretState(d, secret)
+}
+
+func isPlaintextSecretForMigration(secret *v1alpha1.Secret) bool {
+	encryption := secret.Annotations[cloudapi.AnnotationSecretEncryption]
+	return (encryption == "" || encryption == "false") &&
+		secret.Annotations[cloudapi.AnnotationKMSEncryptedDEK] == "" &&
+		secret.Annotations["cloud.streamnative.io/encrypted"] == "" &&
+		secret.Annotations["cloud.streamnative.io/secret-data-encodings"] == "" &&
+		len(secret.StringData) == 0
 }
 
 func setSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag.Diagnostics {
@@ -290,13 +322,6 @@ func setSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag.Diagno
 	} else {
 		if err := d.Set("type", ""); err != nil {
 			return diag.FromErr(fmt.Errorf("ERROR_RESET_TYPE: %w", err))
-		}
-	}
-
-	// Preserve user-supplied string_data without attempting to read it from the API server.
-	if stringData, ok := d.GetOk("string_data"); ok {
-		if err := d.Set("string_data", stringData); err != nil {
-			return diag.FromErr(fmt.Errorf("ERROR_SET_STRING_DATA: %w", err))
 		}
 	}
 
