@@ -81,7 +81,7 @@ func init() {
 		"instance_engine":              "The streamnative cloud instance engine, supporting 'ursa' and 'classic', default 'classic'",
 		"location": "The location of the pulsar cluster, " +
 			"supported location https://docs.streamnative.io/docs/cluster#cluster-location",
-		"release_channel":         "The release channel of the pulsar cluster subscribe to, it must to be lts or rapid, default rapid",
+		"release_channel":         "The Pulsar cluster release channel: lts, rapid or pulsar-5.0-preview. Defaults to rapid. Pulsar 5.0 Preview requires the organization Oxia and Pulsar 5.0 Preview features and an Oxia-backed instance; it is unavailable for serverless instances.",
 		"bookie_replicas":         "The number of bookie replicas",
 		"broker_replicas":         "The number of broker replicas",
 		"compute_unit_per_broker": "compute unit per broker, 1 compute unit is 2 cpu and 8gb memory",

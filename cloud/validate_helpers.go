@@ -50,8 +50,8 @@ func validateInstanceType(val interface{}, key string) (warns []string, errs []e
 
 func validateReleaseChannel(val interface{}, key string) (warns []string, errs []error) {
 	v := val.(string)
-	if v != "lts" && v != "rapid" {
-		errs = append(errs, fmt.Errorf("%q must be tls or rapid", key))
+	if v != "lts" && v != "rapid" && v != pulsar50PreviewReleaseChannel {
+		errs = append(errs, fmt.Errorf("%q must be lts, rapid or %s", key, pulsar50PreviewReleaseChannel))
 	}
 	return
 }

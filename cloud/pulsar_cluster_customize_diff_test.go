@@ -16,12 +16,17 @@ package cloud
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/rest"
 )
 
 func TestClearServerlessLakehouseStorageDiff(t *testing.T) {
@@ -53,4 +58,41 @@ func TestClearServerlessLakehouseStorageDiff(t *testing.T) {
 	instanceDiff, err := resource.SimpleDiff(context.Background(), state, config, nil)
 	require.NoError(t, err)
 	assert.Empty(t, instanceDiff.Attributes)
+}
+
+func TestServerlessPreviewPlan(t *testing.T) {
+	for _, nameConfigured := range []bool{false, true} {
+		for _, channel := range []string{"rapid", pulsar50PreviewReleaseChannel} {
+			t.Run(fmt.Sprintf("name=%t/channel=%s", nameConfigured, channel), func(t *testing.T) {
+				state := &terraform.InstanceState{
+					ID: "org/cluster",
+					Attributes: map[string]string{
+						"id": "org/cluster", "organization": "org", "name": "cluster",
+						"instance_name": "instance", "type": "serverless", "release_channel": "rapid",
+					},
+				}
+				config := map[string]interface{}{
+					"organization": "org", "instance_name": "instance", "release_channel": channel,
+				}
+				if nameConfigured {
+					config["name"] = "cluster"
+				}
+				// A Serverless parent also exercises the existing lakehouse diff suppression.
+				factory := previewTestFactory{config: &rest.Config{
+					Host: "https://cloud.example.test",
+					Transport: previewTestTransport(func(req *http.Request) (*http.Response, error) {
+						require.Equal(t, http.MethodGet, req.Method)
+						require.Equal(t, "/apis/cloud.streamnative.io/v1alpha1/namespaces/org/pulsarinstances/instance", req.URL.Path)
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"spec":{"type":"serverless"}}`)), Request: req}, nil
+					}),
+				}}
+				_, err := resourcePulsarCluster().SimpleDiff(context.Background(), state, terraform.NewResourceConfigRaw(config), factory)
+				if channel == pulsar50PreviewReleaseChannel {
+					require.ErrorContains(t, err, "release_channel must be rapid for serverless instance")
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
 }
