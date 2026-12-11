@@ -24,7 +24,7 @@ func dataSourceRoleBinding() *schema.Resource {
 				organizationRoleBinding := strings.Split(d.Id(), "/")
 				_ = d.Set("organization", organizationRoleBinding[0])
 				_ = d.Set("name", organizationRoleBinding[1])
-				err := resourceRoleBindingRead(ctx, d, meta)
+				err := DataSourceRoleBindingRead(ctx, d, meta)
 				if err.HasError() {
 					return nil, fmt.Errorf("import %q: %s", d.Id(), err[0].Summary)
 				}
@@ -58,6 +58,14 @@ func dataSourceRoleBinding() *schema.Resource {
 				Type:        schema.TypeList,
 				Computed:    true,
 				Description: descriptions["rolebinding_service_account_names"],
+				Elem: &schema.Schema{
+					Type: schema.TypeString,
+				},
+			},
+			"identity_pool_names": {
+				Type:        schema.TypeList,
+				Computed:    true,
+				Description: descriptions["rolebinding_identity_pool_names"],
 				Elem: &schema.Schema{
 					Type: schema.TypeString,
 				},
@@ -147,6 +155,10 @@ func dataSourceRoleBinding() *schema.Resource {
 }
 
 func DataSourceRoleBindingRead(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	return readRoleBinding(ctx, d, meta, false)
+}
+
+func readRoleBinding(ctx context.Context, d *schema.ResourceData, meta interface{}, resource bool) diag.Diagnostics {
 	organization := d.Get("organization").(string)
 	name := d.Get("name").(string)
 	clientSet, err := getClientSet(getFactoryFromMeta(meta))
@@ -174,24 +186,25 @@ func DataSourceRoleBindingRead(ctx context.Context, d *schema.ResourceData, meta
 		}
 	}
 
-	var serviceAccountNames []string
-	var userNames []string
+	var serviceAccountNames, userNames, identityPoolNames []string
 	for _, subject := range roleBinding.Spec.Subjects {
-		if subject.Kind == "ServiceAccount" {
+		switch subject.Kind {
+		case "ServiceAccount":
 			serviceAccountNames = append(serviceAccountNames, subject.Name)
-		} else if subject.Kind == "User" {
+		case "User":
 			userNames = append(userNames, subject.Name)
+		case "IdentityPool":
+			identityPoolNames = append(identityPoolNames, subject.Name)
 		}
 	}
-	if serviceAccountNames != nil {
-		if err = d.Set("service_account_names", serviceAccountNames); err != nil {
-			return diag.FromErr(fmt.Errorf("ERROR_SET_SERVICE_ACCOUNT_NAMES: %w", err))
-		}
+	if err = d.Set("service_account_names", serviceAccountNames); err != nil {
+		return diag.FromErr(fmt.Errorf("ERROR_SET_SERVICE_ACCOUNT_NAMES: %w", err))
 	}
-	if userNames != nil {
-		if err = d.Set("user_names", userNames); err != nil {
-			return diag.FromErr(fmt.Errorf("ERROR_SET_USER_NAMES: %w", err))
-		}
+	if err = d.Set("user_names", userNames); err != nil {
+		return diag.FromErr(fmt.Errorf("ERROR_SET_USER_NAMES: %w", err))
+	}
+	if err = d.Set("identity_pool_names", identityPoolNames); err != nil {
+		return diag.FromErr(fmt.Errorf("ERROR_SET_IDENTITY_POOL_NAMES: %w", err))
 	}
 
 	if err = conditionParse(organization, roleBinding, d); err != nil {
@@ -200,12 +213,23 @@ func DataSourceRoleBindingRead(ctx context.Context, d *schema.ResourceData, meta
 
 	if roleBinding.Spec.ResourceNameRestriction != nil {
 		if rawData, updated := rbac.ParseToRaw(roleBinding.Spec.ResourceNameRestriction); updated {
+			if resource {
+				// Optional resource fields use sentinel defaults; computed data-source fields do not.
+				for name, field := range rbac.GenerateResourceRoleBinding() {
+					if _, present := rawData[name]; !present {
+						rawData[name] = field.Default
+					}
+				}
+			}
 			if err = d.Set("resource_name_restriction", []interface{}{rawData}); err != nil {
 				return diag.FromErr(fmt.Errorf("ERROR_SET_RESOURCE_NAME_RESTRICTION: %w", err))
 			}
 		}
 	}
 
+	if err = d.Set("ready", false); err != nil {
+		return diag.FromErr(fmt.Errorf("ERROR_SET_READY: %w", err))
+	}
 	if len(roleBinding.Status.Conditions) >= 1 {
 		for _, condition := range roleBinding.Status.Conditions {
 			if condition.Type == "Ready" && condition.Status == "True" {
