@@ -13,8 +13,9 @@ description: |-
 Use this procedure with a provider version that supports Secret state migration and coordinate the encryption step with your StreamNative administrator. The Secret keeps its name and UID.
 
 1. While the Secret is still plaintext, upgrade the provider and keep the legacy `data` argument. Review a refresh-only plan and run `terraform apply -refresh-only` to save the comparison value. The provider captures it when the existing state matches the plaintext returned by the API.
-2. Replace `data` with `string_data` using the same keys and values. Run `terraform plan` with refresh enabled and confirm that it proposes no actions for the Secret before scheduling encryption. If the plaintext has changed since the refresh-only run, reconcile the configuration with the current value and plan again before sending the migration patch.
-3. After the administrator encrypts the Secret in place, run another plan. Review any dependent resources that read the Secret's `data` attribute, which now contains ciphertext. Changing a value or key in `string_data` later plans a replacement.
+2. Replace `data` with `string_data` using the current keys and values. If the plaintext has changed, reconcile the configuration with the current value. While the Secret is still plaintext, review and apply another refresh-only plan to persist the comparison value with `terraform apply -refresh-only`. A normal plan showing no resource actions does not save the refreshed state.
+3. Run a final `terraform plan` with refresh enabled. Proceed with the migration patch only if the plan proposes no actions for the Secret and shows no further plaintext drift.
+4. After the administrator encrypts the Secret in place, run another plan. Review any dependent resources that read the Secret's `data` attribute, which now contains ciphertext. Changing a value or key in `string_data` later plans a replacement.
 
 If the Secret is already encrypted and its prior `string_data` value is missing, coordinate with your administrator before applying any replacement plan.
 

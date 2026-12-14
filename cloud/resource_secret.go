@@ -291,10 +291,16 @@ func applySecretPlan(secret *v1alpha1.Secret, d *schema.ResourceData, includeUns
 
 func setManagedSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag.Diagnostics {
 	stringData, hasStringData := d.GetOk("string_data")
-	if isPlaintextSecretForMigration(secret) {
-		if data, ok := d.GetOk("data"); hasStringData || (ok && maps.Equal(convertToStringMap(data.(map[string]interface{})), secret.Data)) {
-			stringData, hasStringData = secret.Data, true
-		}
+	data, hasData := d.GetOk("data")
+	// The SDK's GetOk reports empty maps as unset. Preserve the distinction
+	// between an empty comparison value and a missing value on refresh.
+	if prior := d.GetRawState(); !prior.IsNull() {
+		hasStringData = hasStringData || !prior.GetAttr("string_data").IsNull()
+		hasData = hasData || !prior.GetAttr("data").IsNull()
+	}
+	if isPlaintextSecretForMigration(secret) && (hasStringData ||
+		(hasData && maps.Equal(convertToStringMap(data.(map[string]interface{})), secret.Data))) {
+		stringData, hasStringData = secret.Data, true
 	}
 	if hasStringData {
 		if err := d.Set("string_data", stringData); err != nil {

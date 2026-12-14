@@ -15,12 +15,14 @@
 package cloud
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
 	ctyjson "github.com/hashicorp/go-cty/cty/json"
 	"github.com/hashicorp/go-cty/cty/msgpack"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov5"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	cloudapi "github.com/streamnative/cloud-api-server/pkg/apis/cloud"
 	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
@@ -141,9 +143,12 @@ func TestSecretStateMigrationPlan(t *testing.T) {
 		configData   map[string]string
 		configString map[string]string
 		proposed     map[string]string
+		refreshEmpty bool
 		wantReplace  bool
 	}{
 		{name: "omitted string_data on empty legacy state", priorData: empty, configData: empty},
+		{name: "switch from empty data after refreshing plaintext", priorData: empty, configString: empty, proposed: empty, refreshEmpty: true},
+		{name: "switch from an empty baseline after encryption", priorData: empty, priorString: empty, configString: empty, proposed: empty},
 		{name: "omitted string_data when no baseline was captured", priorData: original, configData: original},
 		{name: "migrate matching text with a saved baseline", priorData: original, priorString: original, configString: original, proposed: original},
 		{name: "current plaintext value after drift", priorData: rotated, priorString: rotated, configString: rotated, proposed: rotated},
@@ -163,15 +168,34 @@ func TestSecretStateMigrationPlan(t *testing.T) {
 				require.NoError(t, err)
 				return &tfprotov5.DynamicValue{MsgPack: encoded}
 			}
+			resource.ReadContext = func(_ context.Context, d *schema.ResourceData, _ interface{}) diag.Diagnostics {
+				return setManagedSecretState(d, &v1alpha1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "org"},
+				})
+			}
 			server := schema.NewGRPCProviderServer(&schema.Provider{ResourcesMap: map[string]*schema.Resource{
 				"streamnative_secret": resource,
 			}})
+			priorState := newValue(map[string]interface{}{
+				"id": "org/secret", "organization": "org", "name": "secret",
+				"data": tc.priorData, "string_data": tc.priorString,
+			})
+			if tc.refreshEmpty {
+				refreshed, err := server.ReadResource(t.Context(), &tfprotov5.ReadResourceRequest{
+					TypeName: "streamnative_secret", CurrentState: priorState,
+				})
+				require.NoError(t, err)
+				require.Empty(t, refreshed.Diagnostics)
+				state, err := msgpack.Unmarshal(refreshed.NewState.MsgPack, stateType)
+				require.NoError(t, err)
+				input := state.GetAttr("string_data")
+				require.False(t, input.IsNull())
+				require.Zero(t, input.LengthInt())
+				priorState = refreshed.NewState
+			}
 			result, err := server.PlanResourceChange(t.Context(), &tfprotov5.PlanResourceChangeRequest{
-				TypeName: "streamnative_secret",
-				PriorState: newValue(map[string]interface{}{
-					"id": "org/secret", "organization": "org", "name": "secret",
-					"data": tc.priorData, "string_data": tc.priorString,
-				}),
+				TypeName:   "streamnative_secret",
+				PriorState: priorState,
 				Config: newValue(map[string]interface{}{
 					"organization": "org", "name": "secret", "data": tc.configData, "string_data": tc.configString,
 				}),
