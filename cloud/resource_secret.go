@@ -16,6 +16,7 @@ package cloud
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
@@ -36,6 +37,7 @@ func resourceSecret() *schema.Resource {
 		ReadContext:   resourceSecretRead,
 		UpdateContext: resourceSecretUpdate,
 		DeleteContext: resourceSecretDelete,
+		CustomizeDiff: planSecretStringData,
 		Importer: &schema.ResourceImporter{
 			StateContext: func(ctx context.Context, d *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
 				parts := strings.Split(d.Id(), "/")
@@ -115,6 +117,29 @@ func resourceSecret() *schema.Resource {
 			},
 		},
 	}
+}
+
+func planSecretStringData(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	config := diff.GetRawConfig()
+	if config.IsNull() {
+		return nil
+	}
+	input := config.GetAttr("string_data")
+	if input.IsNull() {
+		return diff.Clear("string_data")
+	}
+	if !input.IsWhollyKnown() {
+		return nil
+	}
+	// Use the configured map directly. SDKv2 can treat an explicitly empty
+	// string as a missing value when it merges Optional+Computed map entries.
+	values := make(map[string]interface{}, input.LengthInt())
+	for key, value := range input.AsValueMap() {
+		if !value.IsNull() {
+			values[key] = value.AsString()
+		}
+	}
+	return diff.SetNew("string_data", values)
 }
 
 func resourceSecretCreate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
@@ -266,9 +291,9 @@ func applySecretPlan(secret *v1alpha1.Secret, d *schema.ResourceData, includeUns
 
 func setManagedSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag.Diagnostics {
 	stringData, hasStringData := d.GetOk("string_data")
-	if !hasStringData && isPlaintextSecretForMigration(secret) {
-		if data, ok := d.GetOk("data"); ok && maps.Equal(convertToStringMap(data.(map[string]interface{})), secret.Data) {
-			stringData, hasStringData = data, true
+	if isPlaintextSecretForMigration(secret) {
+		if data, ok := d.GetOk("data"); hasStringData || (ok && maps.Equal(convertToStringMap(data.(map[string]interface{})), secret.Data)) {
+			stringData, hasStringData = secret.Data, true
 		}
 	}
 	if hasStringData {
@@ -281,11 +306,24 @@ func setManagedSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag
 
 func isPlaintextSecretForMigration(secret *v1alpha1.Secret) bool {
 	encryption := secret.Annotations[cloudapi.AnnotationSecretEncryption]
-	return (encryption == "" || encryption == "false") &&
-		secret.Annotations[cloudapi.AnnotationKMSEncryptedDEK] == "" &&
-		secret.Annotations["cloud.streamnative.io/encrypted"] == "" &&
-		secret.Annotations["cloud.streamnative.io/secret-data-encodings"] == "" &&
-		len(secret.StringData) == 0
+	if (encryption != "" && encryption != "false") || secret.Annotations[cloudapi.AnnotationKMSEncryptedDEK] != "" ||
+		secret.Annotations["cloud.streamnative.io/encrypted"] != "" || len(secret.StringData) != 0 {
+		return false
+	}
+	metadata := secret.Annotations["cloud.streamnative.io/secret-data-encodings"]
+	if metadata == "" {
+		return true
+	}
+	var encodings map[string]string
+	if err := json.Unmarshal([]byte(metadata), &encodings); err != nil || len(encodings) != len(secret.Data) {
+		return false
+	}
+	for key := range secret.Data {
+		if encodings[key] != "string" {
+			return false
+		}
+	}
+	return true
 }
 
 func setSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag.Diagnostics {

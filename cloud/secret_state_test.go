@@ -15,8 +15,13 @@
 package cloud
 
 import (
+	"encoding/json"
 	"testing"
 
+	ctyjson "github.com/hashicorp/go-cty/cty/json"
+	"github.com/hashicorp/go-cty/cty/msgpack"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov5"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	cloudapi "github.com/streamnative/cloud-api-server/pkg/apis/cloud"
 	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
 	"github.com/stretchr/testify/require"
@@ -42,6 +47,26 @@ func TestManagedSecretStateMigration(t *testing.T) {
 			name:       "changed plaintext does not seed the baseline",
 			priorData:  map[string]interface{}{"token": "old"},
 			remoteData: map[string]string{"token": "new"},
+		},
+		{
+			name:        "matching plaintext with text encodings seeds the baseline",
+			annotations: map[string]string{"cloud.streamnative.io/secret-data-encodings": `{"token":"string"}`},
+			priorData:   map[string]interface{}{"token": "sample"},
+			remoteData:  map[string]string{"token": "sample"},
+			wantInput:   map[string]interface{}{"token": "sample"},
+		},
+		{
+			name:        "binary encoding is ineligible",
+			annotations: map[string]string{"cloud.streamnative.io/secret-data-encodings": `{"token":"binary"}`},
+			priorData:   map[string]interface{}{"token": "sample"},
+			remoteData:  map[string]string{"token": "sample"},
+		},
+		{
+			name:       "saved baseline follows observed plaintext drift",
+			priorData:  map[string]interface{}{"token": "old"},
+			priorInput: map[string]interface{}{"token": "old"},
+			remoteData: map[string]string{"token": "rotated"},
+			wantInput:  map[string]interface{}{"token": "rotated"},
 		},
 		{
 			name:       "missing prior state does not seed the baseline",
@@ -100,6 +125,71 @@ func TestManagedSecretStateMigration(t *testing.T) {
 			}
 			require.Equal(t, tc.remoteData, convertToStringMap(d.Get("data").(map[string]interface{})))
 			require.Equal(t, "org/credentials", d.Id())
+		})
+	}
+}
+
+func TestSecretStateMigrationPlan(t *testing.T) {
+	empty := map[string]string{}
+	original := map[string]string{"token": "original"}
+	rotated := map[string]string{"token": "rotated"}
+	explicitlyEmpty := map[string]string{"token": ""}
+	for _, tc := range []struct {
+		name         string
+		priorData    map[string]string
+		priorString  map[string]string
+		configData   map[string]string
+		configString map[string]string
+		proposed     map[string]string
+		wantReplace  bool
+	}{
+		{name: "omitted string_data on empty legacy state", priorData: empty, configData: empty},
+		{name: "omitted string_data when no baseline was captured", priorData: original, configData: original},
+		{name: "migrate matching text with a saved baseline", priorData: original, priorString: original, configString: original, proposed: original},
+		{name: "current plaintext value after drift", priorData: rotated, priorString: rotated, configString: rotated, proposed: rotated},
+		{name: "stale plaintext value after drift", priorData: rotated, priorString: rotated, configString: original, proposed: original, wantReplace: true},
+		{name: "explicit empty is a value change", priorData: original, priorString: original, configString: explicitlyEmpty, proposed: explicitlyEmpty, wantReplace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resource := resourceSecret()
+			stateType := resource.CoreConfigSchema().ImpliedType()
+			newValue := func(values map[string]interface{}) *tfprotov5.DynamicValue {
+				t.Helper()
+				payload, err := json.Marshal(values)
+				require.NoError(t, err)
+				value, err := ctyjson.Unmarshal(payload, stateType)
+				require.NoError(t, err)
+				encoded, err := msgpack.Marshal(value, stateType)
+				require.NoError(t, err)
+				return &tfprotov5.DynamicValue{MsgPack: encoded}
+			}
+			server := schema.NewGRPCProviderServer(&schema.Provider{ResourcesMap: map[string]*schema.Resource{
+				"streamnative_secret": resource,
+			}})
+			result, err := server.PlanResourceChange(t.Context(), &tfprotov5.PlanResourceChangeRequest{
+				TypeName: "streamnative_secret",
+				PriorState: newValue(map[string]interface{}{
+					"id": "org/secret", "organization": "org", "name": "secret",
+					"data": tc.priorData, "string_data": tc.priorString,
+				}),
+				Config: newValue(map[string]interface{}{
+					"organization": "org", "name": "secret", "data": tc.configData, "string_data": tc.configString,
+				}),
+				ProposedNewState: newValue(map[string]interface{}{
+					"id": "org/secret", "organization": "org", "name": "secret",
+					"data": tc.priorData, "string_data": tc.proposed,
+				}),
+			})
+			require.NoError(t, err)
+			for _, diagnostic := range result.Diagnostics {
+				require.NotEqual(t, tfprotov5.DiagnosticSeverityError, diagnostic.Severity, "%s: %s", diagnostic.Summary, diagnostic.Detail)
+			}
+			if tc.wantReplace {
+				require.NotEmpty(t, result.RequiresReplace)
+				require.Contains(t, result.RequiresReplace[0].String(), "string_data")
+			} else {
+				require.Empty(t, result.RequiresReplace)
+			}
 		})
 	}
 }
