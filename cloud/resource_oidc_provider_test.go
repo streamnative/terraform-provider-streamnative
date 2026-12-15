@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -155,13 +156,34 @@ func TestOIDCProviderConfigureDeletionDelegation(t *testing.T) {
 		},
 	}
 	config["delete_with_cloud_environment"] = false
+	config["discovery_url"] = "https://oidc.eks.us-east-2.amazonaws.com/id/NEW"
+	_, err = resource.SimpleDiff(t.Context(), state, terraform.NewResourceConfigRaw(config), nil)
+	require.ErrorContains(t, err, "apply delete_with_cloud_environment = false in a separate step")
+
+	config["name"] = "another-provider"
 	diff, err := resource.SimpleDiff(t.Context(), state, terraform.NewResourceConfigRaw(config), nil)
+	require.NoError(t, err)
+	require.True(t, diff.RequiresNew())
+
+	config["name"] = "customer-eks"
+	config["discovery_url"] = state.Attributes["discovery_url"]
+	config["cloud_environment_name"] = "customer-b"
+	_, err = resource.SimpleDiff(t.Context(), state, terraform.NewResourceConfigRaw(config), nil)
+	require.ErrorContains(t, err, "apply delete_with_cloud_environment = false in a separate step")
+
+	config["cloud_environment_name"] = "customer-a"
+	diff, err = resource.SimpleDiff(t.Context(), state, terraform.NewResourceConfigRaw(config), nil)
 	require.NoError(t, err)
 	require.False(t, diff.RequiresNew())
 	result, diags := resource.Apply(t.Context(), state, diff, nil)
 	require.Empty(t, diags)
 	require.NotNil(t, result)
 	assert.Equal(t, "false", result.Attributes["delete_with_cloud_environment"])
+
+	config["discovery_url"] = "https://oidc.eks.us-east-2.amazonaws.com/id/NEW"
+	diff, err = resource.SimpleDiff(t.Context(), result, terraform.NewResourceConfigRaw(config), nil)
+	require.NoError(t, err)
+	require.True(t, diff.RequiresNew())
 }
 
 func TestOIDCProviderDelete(t *testing.T) {
@@ -169,6 +191,7 @@ func TestOIDCProviderDelete(t *testing.T) {
 	const name = "customer-eks"
 	const environment = "customer-a"
 	const resourceID = organization + "/" + name
+	const base = "/apis/cloud.streamnative.io/v1alpha1/namespaces/" + organization + "/"
 	const associated = "OIDCProvider is still associated with CloudEnvironment " + organization + "/" + environment
 	groupResource := k8sschema.GroupResource{Group: "cloud.streamnative.io", Resource: "oidcproviders"}
 	forbidden := func(message string) *apierrors.StatusError {
@@ -176,15 +199,25 @@ func TestOIDCProviderDelete(t *testing.T) {
 	}
 	notFound := apierrors.NewNotFound(groupResource, name)
 	for _, tc := range []struct {
-		name         string
-		status       *apierrors.StatusError
-		optOut       bool
-		unassociated bool
-		wantWarning  bool
-		wantError    bool
-		wantPoll     bool
+		name           string
+		status         *apierrors.StatusError
+		optOut         bool
+		unassociated   bool
+		connectionType string
+		recreated      bool
+		referenced     bool
+		listDenied     bool
+		checkError     string
+		wantWarning    bool
+		wantError      bool
+		wantPoll       bool
 	}{
 		{name: "active environment", status: forbidden(associated), wantWarning: true},
+		{name: "regular AWS", status: forbidden(associated), connectionType: "aws", checkError: "aws-selfhosted"},
+		{name: "GCP", status: forbidden(associated), connectionType: "gcp", checkError: "aws-selfhosted"},
+		{name: "recreated environment", status: forbidden(associated), recreated: true, checkError: "CloudEnvironment UID"},
+		{name: "active environment and basic IdentityPool", status: forbidden(associated), referenced: true, checkError: "IdentityPool o-example/identity"},
+		{name: "cannot check IdentityPools", status: forbidden(associated), listDenied: true, checkError: "list IdentityPools"},
 		{name: "pool member", status: forbidden("OIDCProvider is still used by PoolMember o-example/customer-a"), wantWarning: true},
 		{name: "desired state cleanup", status: forbidden("PoolMember o-example/customer-a still has DataPlaneDesiredState records"), wantWarning: true},
 		{name: "opt-in absent", status: forbidden(associated), optOut: true, wantError: true},
@@ -199,11 +232,11 @@ func TestOIDCProviderDelete(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var deleteRequests, getRequests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "/apis/cloud.streamnative.io/v1alpha1/namespaces/"+organization+"/oidcproviders/"+name, r.URL.Path)
 				w.Header().Set("Content-Type", "application/json")
 				var status metav1.Status
 				switch r.Method {
 				case http.MethodDelete:
+					assert.Equal(t, base+"oidcproviders/"+name, r.URL.Path)
 					deleteRequests.Add(1)
 					if tc.status != nil {
 						status = tc.status.ErrStatus
@@ -212,7 +245,49 @@ func TestOIDCProviderDelete(t *testing.T) {
 					}
 				case http.MethodGet:
 					getRequests.Add(1)
-					status = notFound.ErrStatus
+					switch r.URL.Path {
+					case base + "cloudenvironments/" + environment:
+						fmt.Fprint(w, `{"apiVersion":"cloud.streamnative.io/v1alpha1","kind":"CloudEnvironment","metadata":{"uid":"env-uid"},"spec":{"cloudConnectionName":"connection"}}`)
+						return
+					case base + "cloudconnections/connection":
+						connectionType := tc.connectionType
+						if connectionType == "" {
+							connectionType = "aws-selfhosted"
+						}
+						fmt.Fprintf(w, `{"apiVersion":"cloud.streamnative.io/v1alpha1","kind":"CloudConnection","spec":{"type":%q}}`, connectionType)
+						return
+					case base + "oidcproviders/" + name:
+						if tc.wantPoll {
+							status = notFound.ErrStatus
+							break
+						}
+						uid := "env-uid"
+						if tc.recreated {
+							uid = "old-uid"
+						}
+						fmt.Fprintf(w, `{"apiVersion":"cloud.streamnative.io/v1alpha1","kind":"OIDCProvider","spec":{"cloudEnvironmentName":"customer-a"},"status":{"cloudEnvironmentUID":%q}}`, uid)
+						return
+					case base + "identitypools":
+						if tc.listDenied {
+							status = forbidden("cannot list identitypools").ErrStatus
+							break
+						}
+						if tc.referenced && r.URL.Query().Get("continue") == "" {
+							fmt.Fprint(w, `{"apiVersion":"cloud.streamnative.io/v1alpha1","kind":"IdentityPoolList","metadata":{"continue":"next"},"items":[]}`)
+							return
+						}
+						provider := "other"
+						if tc.referenced {
+							assert.Equal(t, "next", r.URL.Query().Get("continue"))
+							provider = name
+						}
+						fmt.Fprintf(w, `{"apiVersion":"cloud.streamnative.io/v1alpha1","kind":"IdentityPoolList","items":[{"metadata":{"name":"identity"},"spec":{"authType":"basic","providerName":%q}}]}`, provider)
+						return
+					default:
+						t.Errorf("unexpected GET %s", r.URL.Path)
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
 				default:
 					t.Errorf("unexpected method %s", r.Method)
 					w.WriteHeader(http.StatusMethodNotAllowed)
@@ -245,12 +320,17 @@ func TestOIDCProviderDelete(t *testing.T) {
 			assert.EqualValues(t, 1, deleteRequests.Load())
 			if tc.wantPoll {
 				assert.EqualValues(t, 1, getRequests.Load())
-			} else {
+			} else if tc.wantWarning {
+				assert.EqualValues(t, 4, getRequests.Load())
+			} else if tc.checkError == "" {
 				assert.Zero(t, getRequests.Load())
 			}
 			switch {
-			case tc.wantError:
+			case tc.wantError || tc.checkError != "":
 				require.True(t, diags.HasError(), "%v", diags)
+				if tc.checkError != "" {
+					assert.Contains(t, diags[0].Summary, tc.checkError)
+				}
 				require.NotNil(t, result)
 				assert.Equal(t, resourceID, result.ID)
 			case tc.wantWarning:

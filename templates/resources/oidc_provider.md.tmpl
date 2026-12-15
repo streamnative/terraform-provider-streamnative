@@ -32,11 +32,55 @@ resource "streamnative_oidc_provider" "dataplane" {
 }
 ```
 
-Before starting the agent, verify that the Cloud API reports `CloudAgentReady=True` for the provider's current generation. To delete or replace an active data-plane registration, drain its PoolMember and start CloudEnvironment teardown first. Remove any IdentityPool references before deleting the provider.
+### Bootstrap a new AWS self-hosted environment
 
-If the same Terraform configuration manages the AWS self-hosted CloudEnvironment and its enrolled OIDC provider, reference the environment's name in `cloud_environment_name` and set `delete_with_cloud_environment = true`. Use a Cloud API deployment that includes [self-hosted CloudEnvironment cleanup](https://github.com/streamnative/cloud-api-server/pull/5213). If the Cloud API blocks deletion while the environment or its data plane is still active, Terraform warns and removes the OIDC provider from state so it can start deleting the environment. The environment controller deletes the provider after the data plane has been removed.
+Use an existing `aws-selfhosted` CloudConnection and a Cloud API deployment that supports [self-hosted CloudEnvironment cleanup](https://github.com/streamnative/cloud-api-server/pull/5213). Replace the example connection name, VPC ID and EKS issuer with your values.
 
-Apply `delete_with_cloud_environment = false` before a standalone deletion or replacement of the OIDC provider. With the option enabled, Terraform can remove the provider from state while the API object still exists and its name is still in use.
+**First apply.** Add only the environment and output below, then run `terraform apply`. The default `wait_for_completion = true` waits for an agent heartbeat. Set it to `false` so this apply can finish before the agent is enrolled.
+
+```terraform
+resource "streamnative_cloud_environment" "selfhosted" {
+  organization          = "o-example"
+  environment_type      = "production"
+  cloud_connection_name = "customer-aws"
+  region                = "us-east-2"
+  wait_for_completion   = false
+
+  network {
+    id = "vpc-0123456789abcdef0"
+  }
+}
+
+output "environment_name" {
+  value = split("/", streamnative_cloud_environment.selfhosted.id)[1]
+}
+```
+
+**Wait for the PoolMember.** Run `terraform output -raw environment_name` to get the generated name from the `<organization>/<name>` ID. In the Cloud API, wait for a PoolMember with that name in the same organization and verify its `cloud.streamnative.io/access-level` annotation is `connect`. Terraform's resource dependency alone does not wait for this step.
+
+**Second apply.** Keep the environment and add the following resource, then run `terraform apply` again.
+
+```terraform
+resource "streamnative_oidc_provider" "agent" {
+  organization                  = streamnative_cloud_environment.selfhosted.organization
+  name                          = "customer-eks"
+  cloud_environment_name        = split("/", streamnative_cloud_environment.selfhosted.id)[1]
+  discovery_url                 = "https://oidc.eks.us-east-2.amazonaws.com/id/EXAMPLE/.well-known/openid-configuration"
+  delete_with_cloud_environment = true
+}
+```
+
+Before starting the agent, verify that the Cloud API reports `CloudAgentReady=True` for the provider's current generation.
+
+### Deletion and replacement
+
+Remove all IdentityPool references before deleting an OIDC provider, including references from `basic` pools. To delete or replace an active registration directly, drain its PoolMember and start CloudEnvironment teardown first.
+
+Enable `delete_with_cloud_environment` only when Terraform manages both resources and will destroy them together. If the Cloud API blocks deletion because the environment or its data plane is still active, Terraform checks the CloudConnection type, the enrolled environment UID and the organization's IdentityPools. This requires read access to the provider, environment and connection, and permission to list IdentityPools. If any check fails, Terraform returns an error and keeps the provider in state.
+
+When the checks pass, Terraform warns and removes the provider from state so it can start deleting the environment. The environment controller deletes the provider after the data plane has been removed.
+
+Before a standalone deletion or same-name replacement, set `delete_with_cloud_environment = false` and run `terraform apply` with that change alone. Then remove the resource or change its issuer or environment. Terraform uses the previous state for the destroy step, so changing the flag and replacing the provider in one plan can leave its name in use.
 
 {{ .SchemaMarkdown | trimspace }}
 

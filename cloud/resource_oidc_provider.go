@@ -47,7 +47,15 @@ func resourceOIDCProvider() *schema.Resource {
 				d.Get("cloud_environment_name").(string) == "" {
 				return fmt.Errorf("delete_with_cloud_environment requires cloud_environment_name")
 			}
-			if d.Id() != "" && d.Get("cloud_environment_name").(string) != "" && d.HasChange("discovery_url") {
+			if d.Id() == "" {
+				return nil
+			}
+			// Replacement destroys the old instance with its prior delegation setting.
+			delegated, _ := d.GetChange("delete_with_cloud_environment")
+			if delegated == true && !d.HasChanges("organization", "name") && d.HasChanges("discovery_url", "cloud_environment_name") {
+				return fmt.Errorf("before replacing OIDC provider %s under the same name, apply delete_with_cloud_environment = false in a separate step to avoid leaving the old provider in use", d.Id())
+			}
+			if d.Get("cloud_environment_name").(string) != "" && d.HasChange("discovery_url") {
 				return d.ForceNew("discovery_url")
 			}
 			return nil
@@ -204,6 +212,9 @@ func resourceOIDCProviderDelete(ctx context.Context, d *schema.ResourceData, met
 		environment := d.Get("cloud_environment_name").(string)
 		if d.Get("delete_with_cloud_environment").(bool) && environment != "" &&
 			oidcProviderDeleteBlockedByEnvironment(err, name, organization+"/"+environment) {
+			if checkErr := checkOIDCProviderDelegation(ctx, meta, providers, organization, name, environment); checkErr != nil {
+				return diag.FromErr(fmt.Errorf("cannot delegate deletion of OIDC provider %s: %w", d.Id(), checkErr))
+			}
 			return diag.Diagnostics{{
 				Severity: diag.Warning,
 				Summary:  "OIDC provider deletion delegated to the CloudEnvironment",
@@ -225,6 +236,58 @@ func resourceOIDCProviderDelete(ctx context.Context, d *schema.ResourceData, met
 		return diag.FromErr(fmt.Errorf("wait for OIDC provider %s to be deleted: %w", d.Id(), err))
 	}
 	return nil
+}
+
+func checkOIDCProviderDelegation(ctx context.Context, meta interface{}, providers dynamic.ResourceInterface, organization, name, environment string) error {
+	client, err := getClientSet(getFactoryFromMeta(meta))
+	if err != nil {
+		return err
+	}
+	api := client.CloudV1alpha1()
+	env, err := api.CloudEnvironments(organization).Get(ctx, environment, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read CloudEnvironment %s/%s: %w", organization, environment, err)
+	}
+	connection, err := api.CloudConnections(organization).Get(ctx, env.Spec.CloudConnectionName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read CloudConnection %s/%s: %w", organization, env.Spec.CloudConnectionName, err)
+	}
+	// Only this connection type runs the self-hosted cleanup controller.
+	if connection.Spec.ConnectionType != "aws-selfhosted" {
+		return fmt.Errorf("CloudEnvironment %s/%s requires an aws-selfhosted CloudConnection for delegated deletion, got %q", organization, environment, connection.Spec.ConnectionType)
+	}
+
+	// The controller matches both name and enrollment UID. A recreated
+	// environment with the same name will not clean up the old provider.
+	provider, err := providers.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read OIDC provider: %w", err)
+	}
+	uid, _, err := unstructured.NestedString(provider.Object, "status", "cloudEnvironmentUID")
+	if err != nil {
+		return err
+	}
+	if uid == "" || uid != string(env.UID) {
+		return fmt.Errorf("CloudEnvironment %s/%s does not match the enrolled CloudEnvironment UID", organization, environment)
+	}
+
+	// Admission reports the active environment before checking IdentityPools.
+	opts := metav1.ListOptions{}
+	for {
+		pools, err := api.IdentityPools(organization).List(ctx, opts)
+		if err != nil {
+			return fmt.Errorf("list IdentityPools in %s: %w", organization, err)
+		}
+		for _, pool := range pools.Items {
+			if pool.Spec.ProviderName == name {
+				return fmt.Errorf("OIDC provider is still referenced by IdentityPool %s/%s", organization, pool.Name)
+			}
+		}
+		if pools.Continue == "" {
+			return nil
+		}
+		opts.Continue = pools.Continue
+	}
 }
 
 func oidcProviderDeleteBlockedByEnvironment(err error, name, environment string) bool {
