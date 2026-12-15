@@ -16,7 +16,9 @@ package cloud
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -25,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	cloudapi "github.com/streamnative/cloud-api-server/pkg/apis/cloud"
 	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
 )
 
@@ -34,6 +37,7 @@ func resourceSecret() *schema.Resource {
 		ReadContext:   resourceSecretRead,
 		UpdateContext: resourceSecretUpdate,
 		DeleteContext: resourceSecretDelete,
+		CustomizeDiff: planSecretStringData,
 		Importer: &schema.ResourceImporter{
 			StateContext: func(ctx context.Context, d *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
 				parts := strings.Split(d.Id(), "/")
@@ -102,6 +106,7 @@ func resourceSecret() *schema.Resource {
 			"string_data": {
 				Type:         schema.TypeMap,
 				Optional:     true,
+				Computed:     true,
 				Sensitive:    true,
 				ForceNew:     true,
 				AtLeastOneOf: []string{"data", "string_data"},
@@ -112,6 +117,29 @@ func resourceSecret() *schema.Resource {
 			},
 		},
 	}
+}
+
+func planSecretStringData(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	config := diff.GetRawConfig()
+	if config.IsNull() {
+		return nil
+	}
+	input := config.GetAttr("string_data")
+	if input.IsNull() {
+		return diff.Clear("string_data")
+	}
+	if !input.IsWhollyKnown() {
+		return nil
+	}
+	// Use the configured map directly. SDKv2 can treat an explicitly empty
+	// string as a missing value when it merges Optional+Computed map entries.
+	values := make(map[string]interface{}, input.LengthInt())
+	for key, value := range input.AsValueMap() {
+		if !value.IsNull() {
+			values[key] = value.AsString()
+		}
+	}
+	return diff.SetNew("string_data", values)
 }
 
 func resourceSecretCreate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
@@ -149,7 +177,7 @@ func resourceSecretRead(ctx context.Context, d *schema.ResourceData, meta interf
 		return diag.FromErr(fmt.Errorf("ERROR_READ_SECRET: %w", err))
 	}
 
-	return setSecretState(d, secret)
+	return setManagedSecretState(d, secret)
 }
 
 func resourceSecretUpdate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
@@ -239,7 +267,12 @@ func applySecretPlan(secret *v1alpha1.Secret, d *schema.ResourceData, includeUns
 		}
 	}
 
-	if includeUnset || d.HasChange("data") {
+	// Both secret inputs can be populated in state. Only send configured inputs.
+	config := d.GetRawConfig()
+	if config.IsNull() {
+		return
+	}
+	if (includeUnset || d.HasChange("data")) && !config.GetAttr("data").IsNull() {
 		if dataRaw, ok := d.GetOk("data"); ok {
 			secret.Data = convertToStringMap(dataRaw.(map[string]interface{}))
 		} else {
@@ -247,13 +280,56 @@ func applySecretPlan(secret *v1alpha1.Secret, d *schema.ResourceData, includeUns
 		}
 	}
 
-	if includeUnset || d.HasChange("string_data") {
+	if (includeUnset || d.HasChange("string_data")) && !config.GetAttr("string_data").IsNull() {
 		if stringDataRaw, ok := d.GetOk("string_data"); ok {
 			secret.StringData = convertToStringMap(stringDataRaw.(map[string]interface{}))
 		} else {
 			secret.StringData = nil
 		}
 	}
+}
+
+func setManagedSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag.Diagnostics {
+	stringData, hasStringData := d.GetOk("string_data")
+	data, hasData := d.GetOk("data")
+	// The SDK's GetOk reports empty maps as unset. Preserve the distinction
+	// between an empty comparison value and a missing value on refresh.
+	if prior := d.GetRawState(); !prior.IsNull() {
+		hasStringData = hasStringData || !prior.GetAttr("string_data").IsNull()
+		hasData = hasData || !prior.GetAttr("data").IsNull()
+	}
+	if isPlaintextSecretForMigration(secret) && (hasStringData ||
+		(hasData && maps.Equal(convertToStringMap(data.(map[string]interface{})), secret.Data))) {
+		stringData, hasStringData = secret.Data, true
+	}
+	if hasStringData {
+		if err := d.Set("string_data", stringData); err != nil {
+			return diag.FromErr(fmt.Errorf("ERROR_SET_STRING_DATA: %w", err))
+		}
+	}
+	return setSecretState(d, secret)
+}
+
+func isPlaintextSecretForMigration(secret *v1alpha1.Secret) bool {
+	encryption := secret.Annotations[cloudapi.AnnotationSecretEncryption]
+	if (encryption != "" && encryption != "false") || secret.Annotations[cloudapi.AnnotationKMSEncryptedDEK] != "" ||
+		secret.Annotations["cloud.streamnative.io/encrypted"] != "" || len(secret.StringData) != 0 {
+		return false
+	}
+	metadata := secret.Annotations["cloud.streamnative.io/secret-data-encodings"]
+	if metadata == "" {
+		return true
+	}
+	var encodings map[string]string
+	if err := json.Unmarshal([]byte(metadata), &encodings); err != nil || len(encodings) != len(secret.Data) {
+		return false
+	}
+	for key := range secret.Data {
+		if encodings[key] != "string" {
+			return false
+		}
+	}
+	return true
 }
 
 func setSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag.Diagnostics {
@@ -290,13 +366,6 @@ func setSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag.Diagno
 	} else {
 		if err := d.Set("type", ""); err != nil {
 			return diag.FromErr(fmt.Errorf("ERROR_RESET_TYPE: %w", err))
-		}
-	}
-
-	// Preserve user-supplied string_data without attempting to read it from the API server.
-	if stringData, ok := d.GetOk("string_data"); ok {
-		if err := d.Set("string_data", stringData); err != nil {
-			return diag.FromErr(fmt.Errorf("ERROR_SET_STRING_DATA: %w", err))
 		}
 	}
 
