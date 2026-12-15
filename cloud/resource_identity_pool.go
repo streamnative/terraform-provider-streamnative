@@ -36,7 +36,13 @@ func resourceIdentityPool() *schema.Resource {
 		ReadContext:   resourceIdentityPoolRead,
 		UpdateContext: resourceIdentityPoolUpdate,
 		DeleteContext: resourceIdentityPoolDelete,
-		Importer:      &schema.ResourceImporter{StateContext: schema.ImportStatePassthroughContext},
+		CustomizeDiff: func(_ context.Context, d *schema.ResourceDiff, _ interface{}) error {
+			if d.NewValueKnown("auth_type") && d.Get("auth_type") == v1alpha1.AuthTypeToken && d.NewValueKnown("provider_name") && d.Get("provider_name") == "" {
+				return fmt.Errorf("provider_name is required when auth_type is token")
+			}
+			return nil
+		},
+		Importer: &schema.ResourceImporter{StateContext: schema.ImportStatePassthroughContext},
 		Schema: map[string]*schema.Schema{
 			"organization": {
 				Type: schema.TypeString, Required: true, ForceNew: true,

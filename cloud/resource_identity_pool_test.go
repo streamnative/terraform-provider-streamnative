@@ -240,3 +240,23 @@ func TestIdentityPoolWriteErrorsPreserveState(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentityPoolProviderPlan(t *testing.T) {
+	for _, auth := range []string{"", "token", "basic", "mtls"} {
+		cfg := identityPoolConfig()
+		delete(cfg, "provider_name")
+		if auth != "" {
+			cfg["auth_type"] = auth
+		}
+		_, err := resourceIdentityPool().SimpleDiff(t.Context(), nil, terraform.NewResourceConfigRaw(cfg), nil)
+		if auth == "token" || auth == "" {
+			require.ErrorContains(t, err, "provider_name")
+		} else {
+			require.NoError(t, err)
+		}
+	}
+	cfg := identityPoolConfig()
+	cfg["provider_name"] = "74D93920-ED26-11E3-AC10-0800200C9A66"
+	_, err := resourceIdentityPool().SimpleDiff(t.Context(), nil, terraform.NewResourceConfigRaw(cfg), nil)
+	require.NoError(t, err)
+}

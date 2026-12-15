@@ -8,7 +8,7 @@ description: |-
 
 # streamnative_identity_pool (Resource)
 
-An identity pool matches workload identities using a CEL expression. For OIDC federation, `auth_type` defaults to `token` and `provider_name` must reference an existing OIDC provider in the same organization. The Cloud API validates provider references and expressions. Expressions are sent unchanged.
+An identity pool matches workload identities using a CEL expression. For OIDC federation, `auth_type` defaults to `token` and `provider_name` must reference an existing OIDC provider in the same organization. Token pools cannot reference providers reserved for CloudEnvironment agent authentication. Terraform sends expressions unchanged. The Cloud API requires a nonempty expression and checks for `claims.` in token expressions. A successful apply does not guarantee valid CEL syntax.
 
 Configuration can be prepared before federation is enabled on clusters. Using the identity requires federation to be enabled and the relevant cluster configuration applied. Assign roles to the identity pool separately to grant access; the authenticated principal is the pool name.
 
