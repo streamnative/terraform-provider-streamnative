@@ -113,7 +113,7 @@ func TestRoleBinding_ConditionParse(t *testing.T) {
 			CEL: pointer.String("srn.instance == 'a'"),
 		},
 	}
-	err := conditionParse(orgName, requestBinding, requestResourceData)
+	err := conditionParse(orgName, requestBinding, requestResourceData, false)
 	assert.NoError(t, err)
 	expectRoleBinding := &v1alpha1.RoleBinding{}
 	conditionSet(orgName, requestResourceData, expectRoleBinding)
@@ -137,7 +137,7 @@ func TestRoleBinding_ConditionParse(t *testing.T) {
 				},
 			}},
 	}
-	err = conditionParse(orgName, requestBinding, requestResourceData)
+	err = conditionParse(orgName, requestBinding, requestResourceData, false)
 	assert.NoError(t, err)
 	expectRoleBinding = &v1alpha1.RoleBinding{}
 	conditionSet(orgName, requestResourceData, expectRoleBinding)

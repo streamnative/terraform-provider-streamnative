@@ -207,10 +207,11 @@ func readRoleBinding(ctx context.Context, d *schema.ResourceData, meta interface
 		return diag.FromErr(fmt.Errorf("ERROR_SET_IDENTITY_POOL_NAMES: %w", err))
 	}
 
-	if err = conditionParse(organization, roleBinding, d); err != nil {
+	if err = conditionParse(organization, roleBinding, d, resource); err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_SET_CONDITION: %w", err))
 	}
 
+	var restrictions []interface{}
 	if roleBinding.Spec.ResourceNameRestriction != nil {
 		if rawData, updated := rbac.ParseToRaw(roleBinding.Spec.ResourceNameRestriction); updated {
 			if resource {
@@ -221,12 +222,12 @@ func readRoleBinding(ctx context.Context, d *schema.ResourceData, meta interface
 					}
 				}
 			}
-			if err = d.Set("resource_name_restriction", []interface{}{rawData}); err != nil {
-				return diag.FromErr(fmt.Errorf("ERROR_SET_RESOURCE_NAME_RESTRICTION: %w", err))
-			}
+			restrictions = []interface{}{rawData}
 		}
 	}
-
+	if err = d.Set("resource_name_restriction", restrictions); err != nil {
+		return diag.FromErr(err)
+	}
 	if err = d.Set("ready", false); err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_SET_READY: %w", err))
 	}
@@ -244,35 +245,30 @@ func readRoleBinding(ctx context.Context, d *schema.ResourceData, meta interface
 	return nil
 }
 
-func conditionParse(organization string, binding *v1alpha1.RoleBinding, d *schema.ResourceData) error {
-	celExpression := binding.Spec.CEL
-	if celExpression != nil {
-		if err := d.Set("condition_cel", celExpression); err != nil {
-			return err
-		}
+func conditionParse(organization string, binding *v1alpha1.RoleBinding, d *schema.ResourceData, resource bool) error {
+	if err := d.Set("condition_cel", binding.Spec.CEL); err != nil {
+		return err
 	}
-
 	resourceNames := binding.Spec.ResourceNames
-	if resourceNames != nil {
-		var resourceNamesData []interface{}
-		for idx := range resourceNames {
-			resourceName := resourceNames[idx]
-			resourceNamesData = append(resourceNamesData, map[string]string{
-				"organization":    organization,
-				"instance":        resourceName.Instance,
-				"cluster":         resourceName.Cluster,
-				"tenant":          resourceName.Tenant,
-				"namespace":       resourceName.Namespace,
-				"topic_domain":    resourceName.TopicDomain,
-				"topic_name":      resourceName.TopicName,
-				"subscription":    resourceName.Subscription,
-				"service_account": resourceName.ServiceAccount,
-				"secret":          resourceName.Secret,
-			})
+	var resourceNamesData []interface{}
+	for idx := range resourceNames {
+		resourceName := resourceNames[idx]
+		org := organization
+		if resource && d.Get(fmt.Sprintf("condition_resource_names.%d.organization", idx)) == "" {
+			org = ""
 		}
-		if err := d.Set("condition_resource_names", resourceNamesData); err != nil {
-			return err
-		}
+		resourceNamesData = append(resourceNamesData, map[string]string{
+			"organization":    org,
+			"instance":        resourceName.Instance,
+			"cluster":         resourceName.Cluster,
+			"tenant":          resourceName.Tenant,
+			"namespace":       resourceName.Namespace,
+			"topic_domain":    resourceName.TopicDomain,
+			"topic_name":      resourceName.TopicName,
+			"subscription":    resourceName.Subscription,
+			"service_account": resourceName.ServiceAccount,
+			"secret":          resourceName.Secret,
+		})
 	}
-	return nil
+	return d.Set("condition_resource_names", resourceNamesData)
 }

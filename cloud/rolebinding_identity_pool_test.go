@@ -40,8 +40,8 @@ func TestRoleBindingIdentityPoolLifecycle(t *testing.T) {
 		users    []interface{}
 	}{
 		{name: "pool only", pools: []interface{}{"workload"}},
-		{name: "mixed same-named subjects", pools: []interface{}{"shared"}, accounts: []interface{}{"shared"}, users: []interface{}{"shared"}},
-		{name: "existing subjects without pools", accounts: []interface{}{"existing-sa"}, users: []interface{}{"existing-user"}},
+		{name: "service account", accounts: []interface{}{"existing-sa"}},
+		{name: "user", users: []interface{}{"existing-user"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			const path = "/apis/cloud.streamnative.io/v1alpha1/namespaces/test-org/rolebindings"
@@ -116,6 +116,7 @@ func TestRoleBindingIdentityPoolLifecycle(t *testing.T) {
 			require.False(t, source.ReadContext(ctx, sourceData, factory).HasError())
 			assert.ElementsMatch(t, tt.pools, sourceData.Get("identity_pool_names"))
 
+			stored.Spec.Subjects[0].Namespace = "test-org"
 			imported := schema.TestResourceDataRaw(t, resource.Schema, nil)
 			imported.SetId(data.Id())
 			states, err := resource.Importer.StateContext(ctx, imported, factory)
@@ -127,24 +128,41 @@ func TestRoleBindingIdentityPoolLifecycle(t *testing.T) {
 			assert.Equal(t, "topic-producer", imported.Get("cluster_role_name"))
 			assert.Equal(t, "test-cluster", imported.Get("resource_name_restriction").([]interface{})[0].(map[string]interface{})["common_cluster"])
 
-			// Updating an imported binding must keep the other subjects and its resource scope.
-			require.NoError(t, imported.Set("identity_pool_names", []interface{}{"replacement-a", "replacement-b"}))
+			require.NoError(t, imported.Set("condition_cel", "true"))
 			require.False(t, resource.UpdateContext(ctx, imported, factory).HasError())
-			assert.Len(t, stored.Spec.Subjects, 2+len(tt.accounts)+len(tt.users))
-			assert.ElementsMatch(t, tt.accounts, imported.Get("service_account_names"))
-			assert.ElementsMatch(t, tt.users, imported.Get("user_names"))
-			assert.Equal(t, data.Get("resource_name_restriction"), imported.Get("resource_name_restriction"))
-			require.False(t, source.ReadContext(ctx, sourceData, factory).HasError())
-			assert.Equal(t, []interface{}{"replacement-a", "replacement-b"}, sourceData.Get("identity_pool_names"))
+			require.Equal(t, "test-org", stored.Spec.Subjects[0].Namespace)
+			require.Equal(t, "true", *stored.Spec.CEL)
 
-			// Removing pool subjects must clear both resource and data-source state.
-			require.NoError(t, imported.Set("identity_pool_names", []interface{}{}))
-			require.NoError(t, imported.Set("service_account_names", []interface{}{"retained-sa"}))
-			require.False(t, resource.UpdateContext(ctx, imported, factory).HasError())
-			assert.Empty(t, imported.Get("identity_pool_names"))
-			assert.NotContains(t, stored.Spec.Subjects, v1alpha1.Subject{APIGroup: "cloud.streamnative.io", Kind: "IdentityPool", Name: "replacement-a"})
-			require.False(t, source.ReadContext(ctx, sourceData, factory).HasError())
-			assert.Empty(t, sourceData.Get("identity_pool_names"))
+			config["resource_name_restriction"] = []interface{}{map[string]interface{}{"common_instance": "test-instance", "common_cluster": "other"}}
+			data = schema.TestResourceDataRaw(t, resource.Schema, config)
+			data.SetId("test-org/test-binding")
+			require.False(t, resource.UpdateContext(ctx, data, factory).HasError())
+			require.Equal(t, "other", data.Get("resource_name_restriction.0.common_cluster"))
+			checkPlan := func() {
+				t.Helper()
+				diff, err := resource.SimpleDiff(ctx, data.State(), terraform.NewResourceConfigRaw(config), nil)
+				require.NoError(t, err)
+				require.True(t, diff.Empty(), "%+v", diff)
+			}
+			checkPlan()
+			delete(config, "resource_name_restriction")
+			config["condition_resource_names"] = []interface{}{map[string]interface{}{"tenant": "public"}}
+			data = schema.TestResourceDataRaw(t, resource.Schema, config)
+			data.SetId("test-org/test-binding")
+			require.False(t, resource.UpdateContext(ctx, data, factory).HasError())
+			require.Nil(t, stored.Spec.ResourceNameRestriction)
+			checkPlan()
+			delete(config, "condition_resource_names")
+			config["resource_name_restriction"] = []interface{}{map[string]interface{}{"common_cluster": "new"}}
+			data = schema.TestResourceDataRaw(t, resource.Schema, config)
+			data.SetId("test-org/test-binding")
+			require.False(t, resource.UpdateContext(ctx, data, factory).HasError())
+			require.Empty(t, stored.Spec.ResourceNames)
+			require.NotNil(t, stored.Spec.ResourceNameRestriction)
+			checkPlan()
+			stored.Spec.ResourceNameRestriction = nil
+			require.False(t, resource.ReadContext(ctx, data, factory).HasError())
+			require.Empty(t, data.Get("resource_name_restriction"))
 
 			require.False(t, resource.DeleteContext(ctx, imported, factory).HasError())
 			assert.Nil(t, stored)
@@ -246,10 +264,25 @@ func TestRoleBindingDoesNotRequireOIDCFeature(t *testing.T) {
 			// Plain bindings and removal of the last pool subject must not need feature permissions.
 			require.NoError(t, data.Set("identity_pool_names", []interface{}{}))
 			require.NoError(t, data.Set("service_account_names", []interface{}{"existing-sa"}))
-			require.False(t, resource.UpdateContext(context.Background(), data, factory).HasError())
 			require.False(t, resource.CreateContext(context.Background(), data, factory).HasError())
-			assert.Equal(t, 4, writes)
+			assert.Equal(t, 3, writes)
 			assert.Zero(t, featureReads)
 		})
+	}
+}
+
+func TestRoleBindingReplacePool(t *testing.T) {
+	r := resourceRoleBinding()
+	cfg := map[string]interface{}{"organization": "org", "name": "test", "cluster_role_name": "topic-producer", "identity_pool_names": []interface{}{"a"}}
+	d := schema.TestResourceDataRaw(t, r.Schema, cfg)
+	d.SetId("org/test")
+	for _, pools := range [][]interface{}{{"b"}, {}} {
+		cfg["identity_pool_names"] = pools
+		if len(pools) == 0 {
+			cfg["user_names"] = []interface{}{"user"}
+		}
+		diff, err := r.SimpleDiff(t.Context(), d.State(), terraform.NewResourceConfigRaw(cfg), nil)
+		require.NoError(t, err)
+		require.True(t, diff.RequiresNew())
 	}
 }

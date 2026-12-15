@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,14 @@ func resourceRoleBinding() *schema.Resource {
 				return fmt.Errorf("ERROR_UPDATE_: " +
 					"The rolebinding does not support updates organization, " +
 					"name, cluster_role_name, please recreate it")
+			}
+			if diff.HasChange("identity_pool_names") {
+				old, next := diff.GetChange("identity_pool_names")
+				for _, pool := range old.([]interface{}) {
+					if !slices.Contains(next.([]interface{}), pool) {
+						return diff.ForceNew("identity_pool_names")
+					}
+				}
 			}
 			return nil
 		},
@@ -186,11 +195,6 @@ func resourceRoleBindingCreate(ctx context.Context, d *schema.ResourceData, m in
 	name := d.Get("name").(string)
 
 	predefinedRoleName := d.Get("cluster_role_name").(string)
-	serviceAccountNames := d.Get("service_account_names").([]interface{})
-	userNames := d.Get("user_names").([]interface{})
-	identityPoolNames := d.Get("identity_pool_names").([]interface{})
-	resourceNameRestriction := d.Get("resource_name_restriction").([]interface{})
-
 	clientSet, err := getClientSet(getFactoryFromMeta(m))
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_INIT_CLIENT_ON_CREATE_ROLEBINDING: %w", err))
@@ -216,41 +220,7 @@ func resourceRoleBindingCreate(ctx context.Context, d *schema.ResourceData, m in
 			Name:     predefinedRoleName,
 		}
 	}
-	if serviceAccountNames != nil {
-		for _, serviceAccountName := range serviceAccountNames {
-			rb.Spec.Subjects = append(rb.Spec.Subjects, v1alpha1.Subject{
-				APIGroup: "cloud.streamnative.io",
-				Name:     serviceAccountName.(string),
-				Kind:     "ServiceAccount",
-			})
-		}
-	}
-
-	if userNames != nil {
-		for _, userName := range userNames {
-			rb.Spec.Subjects = append(rb.Spec.Subjects, v1alpha1.Subject{
-				APIGroup: "cloud.streamnative.io",
-				Name:     userName.(string),
-				Kind:     "User",
-			})
-		}
-	}
-
-	for _, identityPoolName := range identityPoolNames {
-		rb.Spec.Subjects = append(rb.Spec.Subjects, v1alpha1.Subject{
-			APIGroup: "cloud.streamnative.io",
-			Name:     identityPoolName.(string),
-			Kind:     "IdentityPool",
-		})
-	}
-
-	if resourceNameRestriction != nil && len(resourceNameRestriction) > 0 {
-		if restriction, updated := rbac.ParseToResourceNameRestriction(resourceNameRestriction[0].(map[string]interface{})); updated {
-			rb.Spec.ResourceNameRestriction = restriction
-		}
-	}
-
-	conditionSet(namespace, d, rb)
+	setRoleBindingSpec(namespace, d, rb)
 
 	if _, err := clientSet.CloudV1alpha1().RoleBindings(namespace).Create(ctx, rb, metav1.CreateOptions{
 		FieldManager: "terraform-create",
@@ -298,8 +268,6 @@ func resourceRoleBindingDelete(ctx context.Context, d *schema.ResourceData, m in
 func resourceRoleBindingUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	namespace := d.Get("organization").(string)
 	name := d.Get("name").(string)
-	userNames := d.Get("user_names").([]interface{})
-	identityPoolNames := d.Get("identity_pool_names").([]interface{})
 	clientSet, err := getClientSet(getFactoryFromMeta(m))
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_INIT_CLIENT_ON_READ_ROLEBINDING: %w", err))
@@ -309,38 +277,7 @@ func resourceRoleBindingUpdate(ctx context.Context, d *schema.ResourceData, m in
 		return diag.FromErr(fmt.Errorf("ERROR_READ_ROLEBINDING: %w", err))
 	}
 
-	serviceAccountNames := d.Get("service_account_names").([]interface{})
-
-	roleBinding.Spec.Subjects = []v1alpha1.Subject{}
-
-	if serviceAccountNames != nil {
-		for _, serviceAccountName := range serviceAccountNames {
-			roleBinding.Spec.Subjects = append(roleBinding.Spec.Subjects, v1alpha1.Subject{
-				APIGroup: "cloud.streamnative.io",
-				Name:     serviceAccountName.(string),
-				Kind:     "ServiceAccount",
-			})
-		}
-	}
-	if userNames != nil {
-		for _, userName := range userNames {
-			roleBinding.Spec.Subjects = append(roleBinding.Spec.Subjects, v1alpha1.Subject{
-				APIGroup: "cloud.streamnative.io",
-				Name:     userName.(string),
-				Kind:     "User",
-			})
-		}
-	}
-
-	for _, identityPoolName := range identityPoolNames {
-		roleBinding.Spec.Subjects = append(roleBinding.Spec.Subjects, v1alpha1.Subject{
-			APIGroup: "cloud.streamnative.io",
-			Name:     identityPoolName.(string),
-			Kind:     "IdentityPool",
-		})
-	}
-
-	conditionSet(namespace, d, roleBinding)
+	setRoleBindingSpec(namespace, d, roleBinding)
 	_, err = clientSet.CloudV1alpha1().RoleBindings(namespace).Update(ctx, roleBinding, metav1.UpdateOptions{})
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_UPDATE_ROLEBINDING: %w", err))
@@ -396,4 +333,35 @@ func conditionSet(organization string, d *schema.ResourceData, binding *v1alpha1
 		}
 		binding.Spec.ResourceNames = bindingResourceNames
 	}
+}
+
+func setRoleBindingSpec(org string, d *schema.ResourceData, rb *v1alpha1.RoleBinding) {
+	existing := rb.Spec.Subjects
+	rb.Spec.Subjects = nil
+	fields := []struct{ key, kind string }{
+		{"service_account_names", "ServiceAccount"},
+		{"user_names", "User"},
+		{"identity_pool_names", "IdentityPool"},
+	}
+	for _, field := range fields {
+		for _, value := range d.Get(field.key).([]interface{}) {
+			subject := v1alpha1.Subject{APIGroup: "cloud.streamnative.io", Name: value.(string), Kind: field.kind}
+			// Preserve the namespace of existing subjects, including imported ones.
+			for _, old := range existing {
+				if old.Kind == subject.Kind && old.Name == subject.Name {
+					subject = old
+					break
+				}
+			}
+			rb.Spec.Subjects = append(rb.Spec.Subjects, subject)
+		}
+	}
+	rb.Spec.ResourceNameRestriction = nil
+	if raw, ok := d.GetOk("resource_name_restriction"); ok {
+		if restriction, ok := rbac.ParseToResourceNameRestriction(raw.([]interface{})[0].(map[string]interface{})); ok {
+			rb.Spec.ResourceNameRestriction = restriction
+		}
+	}
+	rb.Spec.CEL = nil
+	conditionSet(org, d, rb)
 }

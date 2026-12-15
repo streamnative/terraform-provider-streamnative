@@ -1,4 +1,6 @@
-# Requires an existing identity pool in the organization.
+# Unified RBAC roles require one binding per subject. Do not mix users,
+# service accounts, or multiple pools in one binding. Removing or changing
+# an existing pool subject replaces the binding.
 resource "streamnative_rolebinding" "workload_producer" {
   organization        = "o-example"
   name                = "workload-producer"
