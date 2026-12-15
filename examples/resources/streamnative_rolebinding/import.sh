@@ -1,0 +1,1 @@
+terraform import streamnative_rolebinding.workload_producer o-example/workload-producer

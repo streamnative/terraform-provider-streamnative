@@ -174,9 +174,11 @@ func init() {
 		"rolebinding_cluster_role_name":        "The predefined role name",
 		"rolebinding_service_account_names":    "The list of service accounts that are role binding names ",
 		"dns":                                  "The DNS ID and name. Must specify together",
+		"rolebinding_identity_pool_names":      "The names of existing identity pools in the organization to bind to the role",
 		"rolebinding_user_names":               "The list of users that are role binding names ",
 		"rolebinding_condition_cel":            "The conditional role binding CEL(Common Expression Language) expression",
 		"rolebinding_condition_resource_names": "The list of conditional role binding resource names",
+
 		"rolebinding_condition_resource_names_organization":    "The conditional role binding resource name - organization",
 		"rolebinding_condition_resource_names_instance":        "The conditional role binding resource name - instance",
 		"rolebinding_condition_resource_names_cluster":         "The conditional role binding resource name - cluster",
@@ -187,6 +189,7 @@ func init() {
 		"rolebinding_condition_resource_names_subscription":    "The conditional role binding resource name - subscription",
 		"rolebinding_condition_resource_names_service_account": "The conditional role binding resource name - service account",
 		"rolebinding_condition_resource_names_secret":          "The conditional role binding resource name - secret",
+
 		"volume_name":                   "The name of the volume",
 		"bucket":                        "The bucket name",
 		"path":                          "The path of the bucket",
