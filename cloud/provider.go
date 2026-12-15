@@ -259,6 +259,7 @@ func Provider() *schema.Provider {
 			"streamnative_catalog":                 resourceCatalog(),
 			"streamnative_identity_pool":           resourceIdentityPool(),
 			"streamnative_secret":                  resourceSecret(),
+			"streamnative_oidc_provider":           resourceOIDCProvider(),
 		},
 		DataSourcesMap: map[string]*schema.Resource{
 			"streamnative_service_account":         dataSourceServiceAccount(),
