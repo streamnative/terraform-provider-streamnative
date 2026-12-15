@@ -15,7 +15,7 @@ description: |-
 ```terraform
 # Unified RBAC roles require one binding per subject. Do not mix users,
 # service accounts, or multiple pools in one binding. Removing or changing
-# an existing pool subject replaces the binding.
+# an existing subject replaces the binding after the old one is deleted.
 resource "streamnative_rolebinding" "workload_producer" {
   organization        = "o-example"
   name                = "workload-producer"

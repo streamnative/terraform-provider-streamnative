@@ -12,7 +12,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
 	"github.com/streamnative/terraform-provider-streamnative/cloud/rbac"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 func resourceRoleBinding() *schema.Resource {
@@ -35,11 +37,14 @@ func resourceRoleBinding() *schema.Resource {
 					"The rolebinding does not support updates organization, " +
 					"name, cluster_role_name, please recreate it")
 			}
-			if diff.HasChange("identity_pool_names") {
-				old, next := diff.GetChange("identity_pool_names")
-				for _, pool := range old.([]interface{}) {
-					if !slices.Contains(next.([]interface{}), pool) {
-						return diff.ForceNew("identity_pool_names")
+			for _, field := range []string{"user_names", "service_account_names", "identity_pool_names"} {
+				if !diff.HasChange(field) {
+					continue
+				}
+				old, next := diff.GetChange(field)
+				for _, subject := range old.([]interface{}) {
+					if !slices.Contains(next.([]interface{}), subject) {
+						return diff.ForceNew(field)
 					}
 				}
 			}
@@ -252,16 +257,27 @@ func resourceRoleBindingDelete(ctx context.Context, d *schema.ResourceData, m in
 	}
 	namespace := d.Get("organization").(string)
 	name := d.Get("name").(string)
-	_, err = clientSet.CloudV1alpha1().RoleBindings(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return diag.FromErr(fmt.Errorf("ERROR_READ_ROLEBINDING: %w", err))
+	bindings := clientSet.CloudV1alpha1().RoleBindings(namespace)
+	err = bindings.Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		d.SetId("")
+		return nil
 	}
-	err = clientSet.CloudV1alpha1().RoleBindings(namespace).Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_DELETE_ROLEBINDING: %w", err))
 	}
-	_ = d.Set("name", "")
-	d.SetId(fmt.Sprintf("%s/%s", namespace, name))
+	// A replacement can reuse the name only after finalizers have finished.
+	err = wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
+		_, err := bindings.Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	})
+	if err != nil {
+		return diag.FromErr(fmt.Errorf("wait for role binding %s to be deleted: %w", d.Id(), err))
+	}
+	d.SetId("")
 	return nil
 }
 

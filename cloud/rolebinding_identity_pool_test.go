@@ -226,7 +226,8 @@ func TestRoleBindingDoesNotRequireOIDCFeature(t *testing.T) {
 						binding.Status.Conditions = []v1alpha1.Condition{{Type: "Ready", Status: "True"}}
 						body = binding
 					case http.MethodDelete:
-						body = &metav1.Status{Status: "Success"}
+						status = http.StatusNotFound
+						body = &metav1.Status{Status: "Failure", Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound}
 					default:
 						t.Fatalf("unexpected request method: %s", req.Method)
 					}
@@ -255,6 +256,7 @@ func TestRoleBindingDoesNotRequireOIDCFeature(t *testing.T) {
 			_, err := resource.Importer.StateContext(context.Background(), imported, factory)
 			require.NoError(t, err)
 			require.False(t, resource.DeleteContext(context.Background(), imported, factory).HasError())
+			require.Empty(t, imported.Id())
 
 			// Identity pool creation and updates must not read organization or feature settings.
 			require.False(t, resource.UpdateContext(context.Background(), data, factory).HasError())
@@ -271,18 +273,81 @@ func TestRoleBindingDoesNotRequireOIDCFeature(t *testing.T) {
 	}
 }
 
-func TestRoleBindingReplacePool(t *testing.T) {
+func TestRoleBindingReplaceSubject(t *testing.T) {
 	r := resourceRoleBinding()
-	cfg := map[string]interface{}{"organization": "org", "name": "test", "cluster_role_name": "topic-producer", "identity_pool_names": []interface{}{"a"}}
-	d := schema.TestResourceDataRaw(t, r.Schema, cfg)
-	d.SetId("org/test")
-	for _, pools := range [][]interface{}{{"b"}, {}} {
-		cfg["identity_pool_names"] = pools
-		if len(pools) == 0 {
-			cfg["user_names"] = []interface{}{"user"}
-		}
-		diff, err := r.SimpleDiff(t.Context(), d.State(), terraform.NewResourceConfigRaw(cfg), nil)
-		require.NoError(t, err)
-		require.True(t, diff.RequiresNew())
+	config := func(field, name string) map[string]interface{} {
+		return map[string]interface{}{"organization": "org", "name": "test", "cluster_role_name": "topic-producer", field: []interface{}{name}}
 	}
+	for _, tc := range []struct{ from, to, name string }{
+		{"identity_pool_names", "identity_pool_names", "other"},
+		{"identity_pool_names", "user_names", "same"},
+		{"identity_pool_names", "service_account_names", "same"},
+		{"user_names", "identity_pool_names", "same"},
+		{"service_account_names", "identity_pool_names", "same"},
+	} {
+		t.Run(tc.from+"_to_"+tc.to, func(t *testing.T) {
+			d := schema.TestResourceDataRaw(t, r.Schema, config(tc.from, "same"))
+			d.SetId("org/test")
+			diff, err := r.SimpleDiff(t.Context(), d.State(), terraform.NewResourceConfigRaw(config(tc.to, tc.name)), nil)
+			require.NoError(t, err)
+			require.True(t, diff.RequiresNew())
+		})
+	}
+}
+
+func TestRoleBindingWaitsForReplacement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	r := resourceRoleBinding()
+	cfg := map[string]interface{}{"organization": "org", "name": "test", "cluster_role_name": "topic-producer", "user_names": []interface{}{"user"}}
+	old := schema.TestResourceDataRaw(t, r.Schema, cfg)
+	old.SetId("org/test")
+	binding := &v1alpha1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "org"}}
+	var methods []string
+	reads := 0
+	factory := apiKeyTestFactory{config: &rest.Config{Host: "https://cloud.example.test", Transport: apiKeyTestTransport(func(req *http.Request) (*http.Response, error) {
+		methods = append(methods, req.Method)
+		status := http.StatusOK
+		var body interface{} = binding
+		switch req.Method {
+		case http.MethodDelete:
+			now := metav1.Now()
+			binding.DeletionTimestamp = &now
+		case http.MethodGet:
+			if binding.DeletionTimestamp != nil {
+				reads++
+				if reads == 2 {
+					binding = nil
+					status = http.StatusNotFound
+					body = &metav1.Status{Status: "Failure", Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound}
+				}
+			}
+		case http.MethodPost:
+			if binding != nil {
+				status = http.StatusConflict
+				body = &metav1.Status{Status: "Failure", Reason: metav1.StatusReasonAlreadyExists, Code: http.StatusConflict}
+				break
+			}
+			binding = &v1alpha1.RoleBinding{}
+			require.NoError(t, json.NewDecoder(req.Body).Decode(binding))
+			require.Equal(t, "test", binding.Name)
+			binding.Status.Conditions = []v1alpha1.Condition{{Type: "Ready", Status: "True"}}
+			body = binding
+			status = http.StatusCreated
+		default:
+			t.Fatalf("unexpected request: %s", req.Method)
+		}
+		encoded, err := json.Marshal(body)
+		require.NoError(t, err)
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(encoded))), Request: req}, nil
+	})}}
+	require.False(t, r.DeleteContext(ctx, old, factory).HasError())
+	delete(cfg, "user_names")
+	cfg["identity_pool_names"] = []interface{}{"workload"}
+	next := schema.TestResourceDataRaw(t, r.Schema, cfg)
+	diags := r.CreateContext(ctx, next, factory)
+	require.False(t, diags.HasError(), "%+v", diags)
+	require.Empty(t, old.Id())
+	require.Equal(t, "org/test", next.Id())
+	require.Equal(t, []string{"DELETE", "GET", "GET", "POST", "GET"}, methods)
 }
