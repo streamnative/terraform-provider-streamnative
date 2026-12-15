@@ -254,6 +254,7 @@ func Provider() *schema.Provider {
 			"streamnative_rolebinding":             resourceRoleBinding(),
 			"streamnative_volume":                  resourceVolume(),
 			"streamnative_catalog":                 resourceCatalog(),
+			"streamnative_identity_pool":           resourceIdentityPool(),
 			"streamnative_secret":                  resourceSecret(),
 		},
 		DataSourcesMap: map[string]*schema.Resource{
