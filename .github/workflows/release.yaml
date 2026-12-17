@@ -25,8 +25,6 @@ permissions:
 jobs:
   Release:
     runs-on: ubuntu-latest
-    env:
-      ACCESS_TOKEN: ${{ secrets.SNBOT_GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@ac593985615ec2ede58e132d2e21d2b1cbd6127c # v3.3.0
         with:
@@ -49,11 +47,6 @@ jobs:
         with:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.GPG_PRIVATE_KEY_PASSPHRASE }}
-      - name: Setup Git token
-        run: |
-          git config --global user.email "snbot@streamnative.io"
-          git config --global user.name "StreamNative Bot"
-          git config --global url."https://streamnativebot:${ACCESS_TOKEN}@github.com/".insteadOf "https://github.com/"
       - name: goreleaser release (without release notes)
         uses: goreleaser/goreleaser-action@v6
         with:

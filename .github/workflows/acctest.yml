@@ -29,7 +29,6 @@ jobs:
       GLOBAL_DEFAULT_API_SERVER: https://api.test.cloud.gcp.streamnative.dev
       GLOBAL_DEFAULT_AUDIENCE: https://api.test.cloud.gcp.streamnative.dev
       GLOBAL_DEFAULT_ISSUER: https://auth.test.cloud.gcp.streamnative.dev/
-      ACCESS_TOKEN: ${{ secrets.SNBOT_GITHUB_TOKEN }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,11 +41,6 @@ jobs:
           go-version: 1.22.4
         id: go
 
-      - name: Setup Git token
-        run: |
-          git config --global user.email "snbot@streamnative.io"
-          git config --global user.name "StreamNative Bot"
-          git config --global url."https://streamnativebot:${ACCESS_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1

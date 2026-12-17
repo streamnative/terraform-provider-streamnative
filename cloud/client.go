@@ -19,10 +19,10 @@ import (
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes/scheme"
-	cmdutil "k8s.io/kubectl/pkg/cmd/util"
+	"k8s.io/client-go/rest"
 
-	cloudv1alpha1 "github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
-	cloudclient "github.com/streamnative/cloud-api-server/pkg/client/clientset_generated/clientset"
+	cloudv1alpha1 "github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
+	cloudclient "github.com/streamnative/cloud-api-sdk-go/clientset/versioned"
 )
 
 func init() {
@@ -31,11 +31,27 @@ func init() {
 	}
 }
 
-func getFactoryFromMeta(meta interface{}) cmdutil.Factory {
-	return meta.(cmdutil.Factory)
+// providerMeta is what the provider's ConfigureContextFunc returns: the
+// rest.Config for the Cloud API, with its token source.
+type providerMeta struct {
+	restConfig *rest.Config
 }
 
-func getClientSet(factory cmdutil.Factory) (*cloudclient.Clientset, error) {
+// ToRESTConfig returns a copy of the provider's rest.Config.
+func (m *providerMeta) ToRESTConfig() (*rest.Config, error) {
+	return rest.CopyConfig(m.restConfig), nil
+}
+
+// restConfigGetter is implemented by providerMeta.
+type restConfigGetter interface {
+	ToRESTConfig() (*rest.Config, error)
+}
+
+func getFactoryFromMeta(meta interface{}) restConfigGetter {
+	return meta.(restConfigGetter)
+}
+
+func getClientSet(factory restConfigGetter) (*cloudclient.Clientset, error) {
 	config, err := factory.ToRESTConfig()
 	if err != nil {
 		return nil, fmt.Errorf("ToRESTConfig: %v", err)
@@ -47,7 +63,7 @@ func getClientSet(factory cmdutil.Factory) (*cloudclient.Clientset, error) {
 	return clientSet, nil
 }
 
-func getDynamicClient(factory cmdutil.Factory) (dynamic.Interface, error) {
+func getDynamicClient(factory restConfigGetter) (dynamic.Interface, error) {
 	config, err := factory.ToRESTConfig()
 	if err != nil {
 		return nil, fmt.Errorf("ToRESTConfig: %v", err)

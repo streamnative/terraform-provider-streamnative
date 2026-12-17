@@ -27,8 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	cloudapi "github.com/streamnative/cloud-api-server/pkg/apis/cloud"
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 )
 
 func resourceSecret() *schema.Resource {
@@ -311,8 +310,8 @@ func setManagedSecretState(d *schema.ResourceData, secret *v1alpha1.Secret) diag
 }
 
 func isPlaintextSecretForMigration(secret *v1alpha1.Secret) bool {
-	encryption := secret.Annotations[cloudapi.AnnotationSecretEncryption]
-	if (encryption != "" && encryption != "false") || secret.Annotations[cloudapi.AnnotationKMSEncryptedDEK] != "" ||
+	encryption := secret.Annotations[v1alpha1.AnnotationSecretEncryption]
+	if (encryption != "" && encryption != "false") || secret.Annotations[v1alpha1.AnnotationKMSEncryptedDEK] != "" ||
 		secret.Annotations["cloud.streamnative.io/encrypted"] != "" || len(secret.StringData) != 0 {
 		return false
 	}

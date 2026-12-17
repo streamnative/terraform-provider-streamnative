@@ -27,8 +27,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
-	cloudv1alpha1 "github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
-	cloudclient "github.com/streamnative/cloud-api-server/pkg/client/clientset_generated/clientset"
+	cloudv1alpha1 "github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
+	cloudclient "github.com/streamnative/cloud-api-sdk-go/clientset/versioned"
 	"k8s.io/apimachinery/pkg/api/errors"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -513,7 +513,7 @@ func resourcePulsarClusterCreate(ctx context.Context, d *schema.ResourceData, me
 	if displayName != "" {
 		pulsarCluster.Spec.DisplayName = displayName
 	}
-	if pulsarInstance.IsServerless() {
+	if instanceIsServerless(pulsarInstance) {
 		if computeUnit != 0.5 {
 			return diag.FromErr(fmt.Errorf("ERROR_CREATE_PULSAR_CLUSTER: " +
 				"compute_unit must be 0.5 for serverless instance"))
@@ -545,7 +545,7 @@ func resourcePulsarClusterCreate(ctx context.Context, d *schema.ResourceData, me
 			}
 		}
 	}
-	if pulsarInstance.IsServerless() && releaseChannel != "" && releaseChannel != "rapid" {
+	if instanceIsServerless(pulsarInstance) && releaseChannel != "" && releaseChannel != "rapid" {
 		return diag.FromErr(fmt.Errorf("ERROR_CREATE_PULSAR_CLUSTER: " +
 			"release_channel must be rapid for serverless instance"))
 	}
@@ -553,7 +553,7 @@ func resourcePulsarClusterCreate(ctx context.Context, d *schema.ResourceData, me
 		return diag.FromErr(fmt.Errorf("ERROR_CREATE_PULSAR_CLUSTER: " +
 			"release_channel must be rapid or pulsar-5.0-preview for ursa engine"))
 	}
-	if !ursaEnabled && !pulsarInstance.IsServerless() {
+	if !ursaEnabled && !instanceIsServerless(pulsarInstance) {
 		pulsarCluster.Spec.BookKeeper = bookkeeper
 	}
 	if pool_member_name != "" {
@@ -574,12 +574,12 @@ func resourcePulsarClusterCreate(ctx context.Context, d *schema.ResourceData, me
 		}
 	}
 	pulsarCluster.Spec.MaintenanceWindow = expandMaintenanceWindow(ctx, d.Get("maintenance_window").([]interface{}))
-	if pulsarInstance.Spec.Type != cloudv1alpha1.PulsarInstanceTypeServerless && !pulsarInstance.IsUsingUrsaEngine() {
+	if pulsarInstance.Spec.Type != cloudv1alpha1.PulsarInstanceTypeServerless && !usesUrsaEngine(pulsarInstance) {
 		getPulsarClusterChanged(ctx, pulsarCluster, d)
 	}
 
 	// Handle lakehouse_storage_enabled
-	if pulsarInstance.IsServerless() {
+	if instanceIsServerless(pulsarInstance) {
 		// For serverless clusters, automatically enable lakehouse storage
 		if pulsarCluster.Spec.Config == nil {
 			pulsarCluster.Spec.Config = &cloudv1alpha1.Config{}
@@ -842,7 +842,7 @@ func resourcePulsarClusterRead(ctx context.Context, d *schema.ResourceData, meta
 	} else {
 		_ = d.Set("maintenance_window", []interface{}{})
 	}
-	if pulsarInstance.Spec.Type != cloudv1alpha1.PulsarInstanceTypeServerless && !pulsarCluster.IsUsingUrsaEngine() {
+	if pulsarInstance.Spec.Type != cloudv1alpha1.PulsarInstanceTypeServerless && !usesUrsaEngine(pulsarCluster) {
 		bookkeeperImage := strings.Split(pulsarCluster.Spec.BookKeeper.Image, ":")
 		if len(bookkeeperImage) > 1 {
 			_ = d.Set("bookkeeper_version", bookkeeperImage[1])
@@ -1097,7 +1097,7 @@ func resourcePulsarClusterUpdate(ctx context.Context, d *schema.ResourceData, me
 
 	// Handle table format determination when catalog or lakehouse storage changes
 	if (pulsarCluster.Spec.TableFormat == "" || pulsarCluster.Spec.TableFormat == "none") &&
-		(d.HasChange("catalog") || d.HasChange("lakehouse_storage_enabled") || pulsarCluster.IsUsingUrsaEngine()) {
+		(d.HasChange("catalog") || d.HasChange("lakehouse_storage_enabled") || usesUrsaEngine(pulsarCluster)) {
 		catalogName := d.Get("catalog").(string)
 		// For serverless clusters, lakehouse storage is always enabled
 		// Determine table format based on catalog (lakehouse storage is always enabled for serverless)
@@ -1109,7 +1109,7 @@ func resourcePulsarClusterUpdate(ctx context.Context, d *schema.ResourceData, me
 		changed = true
 	}
 
-	if d.Get("apply_lakehouse_to_all_topics").(bool) && pulsarCluster.IsUsingUrsaEngine() {
+	if d.Get("apply_lakehouse_to_all_topics").(bool) && usesUrsaEngine(pulsarCluster) {
 		return diag.FromErr(fmt.Errorf("ERROR_UPDATE_PULSAR_CLUSTER: " +
 			"you don't set this apply_lakehouse_to_all_topics option for ursa engine cluster"))
 	}
