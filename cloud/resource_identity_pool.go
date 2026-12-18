@@ -68,8 +68,8 @@ func resourceIdentityPool() *schema.Resource {
 			},
 			"auth_type": {
 				Type: schema.TypeString, Optional: true, Default: v1alpha1.AuthTypeToken,
-				Description:  "Authentication type: token, mtls, or basic. Defaults to token.",
-				ValidateFunc: validation.StringInSlice([]string{v1alpha1.AuthTypeToken, v1alpha1.AuthTypeMTLS, v1alpha1.AuthTypeBasic}, false),
+				Description:  "Authentication type. Only token is supported. Defaults to token.",
+				ValidateFunc: validation.StringInSlice([]string{v1alpha1.AuthTypeToken}, false),
 			},
 		},
 	}
