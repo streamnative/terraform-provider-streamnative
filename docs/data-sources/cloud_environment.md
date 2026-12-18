@@ -28,6 +28,7 @@ description: |-
 - `network` (List of Object) (see [below for nested schema](#nestedatt--network))
 - `private_service_ids` (List of String) The private service ids are ids are service names of PrivateLink in AWS, the ids of Private Service Attachment in GCP, and the aliases of PrivateLinkService in Azure.
 - `region` (String) The region of the cloud environment, for Azure, it should be the resource group name
+- `self_hosted` (List of Object) Values for a self-hosted data plane of the cloud environment. It is empty for other cloud environments and until the cloud environment is provisioned (see [below for nested schema](#nestedatt--self_hosted))
 
 <a id="nestedatt--default_gateway"></a>
 ### Nested Schema for `default_gateway`
@@ -54,3 +55,16 @@ Read-Only:
 - `cidr` (String)
 - `id` (String)
 - `subnet_cidr` (String)
+
+
+<a id="nestedatt--self_hosted"></a>
+### Nested Schema for `self_hosted`
+
+Read-Only:
+
+- `loki_bucket` (String)
+- `loki_bucket_account_id` (String)
+- `loki_bucket_region` (String)
+- `vm_tenant_id` (String)
+- `vminsert_audience` (String)
+- `vminsert_url` (String)
