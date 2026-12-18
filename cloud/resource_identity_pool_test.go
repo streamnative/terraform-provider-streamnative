@@ -119,10 +119,9 @@ func TestIdentityPoolLifecycle(t *testing.T) {
 	require.NoError(t, data.Set("provider_name", "other-provider"))
 	require.NoError(t, data.Set("expression", `claims.sub == "updated-worker"`))
 	require.NoError(t, data.Set("description", ""))
-	require.NoError(t, data.Set("auth_type", "basic"))
 	diagnostics = resource.UpdateContext(ctx, data, factory)
 	require.False(t, diagnostics.HasError(), "%+v", diagnostics)
-	require.Equal(t, v1alpha1.IdentityPoolSpec{ProviderName: "other-provider", Expression: `claims.sub == "updated-worker"`, AuthType: "basic"}, stored.Spec)
+	require.Equal(t, v1alpha1.IdentityPoolSpec{ProviderName: "other-provider", Expression: `claims.sub == "updated-worker"`, AuthType: "token"}, stored.Spec)
 	require.Equal(t, "", data.Get("description"))
 	require.Equal(t, "test-org/workload", data.Id())
 
@@ -140,16 +139,13 @@ func TestIdentityPoolSchema(t *testing.T) {
 	for _, field := range []string{"expression", "provider_name", "description", "auth_type"} {
 		require.False(t, resource.Schema[field].ForceNew)
 	}
-	for _, authType := range []string{"token", "mtls", "basic"} {
-		config := identityPoolConfig()
-		config["auth_type"] = authType
-		require.False(t, resource.Validate(terraform.NewResourceConfigRaw(config)).HasError())
-	}
+	config := identityPoolConfig()
+	config["auth_type"] = "token"
+	require.False(t, resource.Validate(terraform.NewResourceConfigRaw(config)).HasError())
 	for _, authType := range []string{"mtls", "basic"} {
 		config := identityPoolConfig()
 		config["auth_type"] = authType
-		delete(config, "provider_name")
-		require.False(t, resource.Validate(terraform.NewResourceConfigRaw(config)).HasError())
+		require.True(t, resource.Validate(terraform.NewResourceConfigRaw(config)).HasError())
 	}
 	for key, value := range map[string]string{"expression": "  ", "name": " ", "organization": " ", "auth_type": "invalid"} {
 		config := identityPoolConfig()
@@ -242,18 +238,14 @@ func TestIdentityPoolWriteErrorsPreserveState(t *testing.T) {
 }
 
 func TestIdentityPoolProviderPlan(t *testing.T) {
-	for _, auth := range []string{"", "token", "basic", "mtls"} {
+	for _, auth := range []string{"", "token"} {
 		cfg := identityPoolConfig()
 		delete(cfg, "provider_name")
 		if auth != "" {
 			cfg["auth_type"] = auth
 		}
 		_, err := resourceIdentityPool().SimpleDiff(t.Context(), nil, terraform.NewResourceConfigRaw(cfg), nil)
-		if auth == "token" || auth == "" {
-			require.ErrorContains(t, err, "provider_name")
-		} else {
-			require.NoError(t, err)
-		}
+		require.ErrorContains(t, err, "provider_name")
 	}
 	cfg := identityPoolConfig()
 	cfg["provider_name"] = "74D93920-ED26-11E3-AC10-0800200C9A66"

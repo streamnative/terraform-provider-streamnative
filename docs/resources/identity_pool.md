@@ -37,7 +37,7 @@ resource "streamnative_identity_pool" "workload" {
 
 ### Optional
 
-- `auth_type` (String) Authentication type: token, mtls, or basic. Defaults to token.
+- `auth_type` (String) Authentication type. Only token is supported. Defaults to token.
 - `description` (String) The description of the identity pool.
 - `provider_name` (String) The OIDC provider name in the same organization. Required by the Cloud API when auth_type is token.
 
