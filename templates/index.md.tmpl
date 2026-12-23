@@ -15,17 +15,25 @@ Use the StreamNative Cloud provider to interact with the many resources supporte
 
 ## Workload identity
 
-Use an external JWT when the Cloud API accepts your issuer and your organization has a matching identity pool and role binding. Choose one source per provider. Omit StreamNative key files and service account credentials, including their environment variables.
+Use an external JWT when the Cloud API accepts your issuer and your organization has a matching identity pool and role binding.
 
-Add a single `workload_identity` block to enable this authentication method. Without the block, the provider ignores `STREAMNATIVE_OIDC_*` variables and uses the existing service account configuration.
+Keep the `required_providers` configuration above and replace the service account provider block with **one** of the examples below. Unset `KEY_FILE_PATH`, `GLOBAL_DEFAULT_CLIENT_ID` and `GLOBAL_DEFAULT_CLIENT_SECRET` if they are set. Without a `workload_identity` block, the provider ignores `STREAMNATIVE_OIDC_*` variables.
 
-To configure the source entirely through environment variables, for example `STREAMNATIVE_OIDC_PROVIDER=gcp` for personal Google ADC, use an empty block.
+For sources that request an audience, replace `your-audience` with the value expected by your identity pool.
+
+### Kubernetes service account
+
+If your Terraform runner mounts a projected service account token, point `token_file` to the file inside the container. Configure the audience on the token projection. The provider rereads the file on refresh.
 
 ```terraform
 provider "streamnative" {
-  workload_identity {}
+  workload_identity {
+    token_file = "/var/run/secrets/oidc/token"
+  }
 }
 ```
+
+### GitHub Actions
 
 For GitHub Actions, grant the job `id-token: write` and set the audience accepted by your pool.
 
@@ -38,7 +46,9 @@ provider "streamnative" {
 }
 ```
 
-For GitLab CI, declare a job ID token and reference its variable by name.
+### GitLab CI
+
+Declare a job ID token and reference its variable by name.
 
 ```yaml
 deploy:
@@ -58,11 +68,80 @@ provider "streamnative" {
 }
 ```
 
-Alternatively, set `STREAMNATIVE_OIDC_TOKEN` directly in the environment. A fixed environment token must remain valid for the run. For a projected Kubernetes service account token, set `token_file` to the mounted path. The provider reopens it on refresh.
+### Environment variables
 
-Set `provider` to `aws`, `gcp` or `azure` and set `audience` to use the corresponding cloud identity. AWS requires outbound identity federation and permission for `sts:GetWebIdentityToken`. Google personal ADC uses its OAuth client ID as the audience, so omit `audience` for that case. Azure managed identities can use `AZURE_CLIENT_ID` to select a user-assigned identity.
+Use an empty block to configure the token source entirely through the environment. For example, inject a JWT as `STREAMNATIVE_OIDC_TOKEN` from your CI job. A fixed token must remain valid for the entire run.
 
-For external OAuth2 client credentials, set `provider = "oauth2"`, configure `issuer`, and supply `STREAMNATIVE_OIDC_CLIENT_ID` and `STREAMNATIVE_OIDC_CLIENT_SECRET` through the environment. The issuer must return a JWT access token.
+```terraform
+provider "streamnative" {
+  workload_identity {}
+}
+```
+
+### Google Cloud
+
+For a Google service account, use Application Default Credentials (ADC) and specify the audience for the ID token.
+
+```terraform
+provider "streamnative" {
+  workload_identity {
+    provider = "gcp"
+    audience = "your-audience"
+  }
+}
+```
+
+For local development with personal ADC, run `gcloud auth application-default login` and omit `audience`. The ID token uses the Google OAuth client ID as its audience.
+
+```terraform
+provider "streamnative" {
+  workload_identity {
+    provider = "gcp"
+  }
+}
+```
+
+### AWS IAM role
+
+Run Terraform with an AWS role that can call `sts:GetWebIdentityToken`. The AWS account must have outbound identity federation enabled.
+
+```terraform
+provider "streamnative" {
+  workload_identity {
+    provider = "aws"
+    audience = "your-audience"
+  }
+}
+```
+
+### Azure managed identity
+
+Set `audience` to the Azure resource URI. To select a user-assigned managed identity, set `AZURE_CLIENT_ID` to its client ID.
+
+```terraform
+provider "streamnative" {
+  workload_identity {
+    provider = "azure"
+    audience = "api://your-application-id"
+  }
+}
+```
+
+### External OAuth2 client credentials
+
+Set `STREAMNATIVE_OIDC_CLIENT_ID` and `STREAMNATIVE_OIDC_CLIENT_SECRET` in the runner's environment. Use the issuer URL for discovery. The issuer must return a JWT access token. Set `scope` to the scopes your issuer requires, or omit it if unnecessary.
+
+```terraform
+provider "streamnative" {
+  workload_identity {
+    provider = "oauth2"
+    issuer   = "https://idp.example.com/oauth2/default"
+    scope    = "workloads.read"
+  }
+}
+```
+
+### Token refresh
 
 Tokens stay in memory. The provider refreshes on demand before JWT expiry or the earlier OAuth2 expiry. HTTP 401 clears the provider cache for the next request without retrying the failed operation. Azure Managed Identity may return the same JWT from its SDK cache. HTTP 403 leaves the token cache intact.
 
