@@ -13,4 +13,57 @@ Use the StreamNative Cloud provider to interact with the many resources supporte
 
 {{tffile "examples/provider/provider.tf"}}
 
+## Workload identity
+
+Use an external JWT when the Cloud API accepts your issuer and your organization has a matching identity pool and role binding. Choose one source per provider. Omit StreamNative key files and service account credentials, including their environment variables.
+
+Add a single `workload_identity` block to enable this authentication method. Without the block, the provider ignores `STREAMNATIVE_OIDC_*` variables and uses the existing service account configuration.
+
+To configure the source entirely through environment variables, for example `STREAMNATIVE_OIDC_PROVIDER=gcp` for personal Google ADC, use an empty block.
+
+```terraform
+provider "streamnative" {
+  workload_identity {}
+}
+```
+
+For GitHub Actions, grant the job `id-token: write` and set the audience accepted by your pool.
+
+```terraform
+provider "streamnative" {
+  workload_identity {
+    provider = "github"
+    audience = "your-audience"
+  }
+}
+```
+
+For GitLab CI, declare a job ID token and reference its variable by name.
+
+```yaml
+deploy:
+  id_tokens:
+    GITLAB_ID_TOKEN:
+      aud: "your-audience"
+  script:
+    - terraform init
+    - terraform plan
+```
+
+```terraform
+provider "streamnative" {
+  workload_identity {
+    token_env = "GITLAB_ID_TOKEN"
+  }
+}
+```
+
+Alternatively, set `STREAMNATIVE_OIDC_TOKEN` directly in the environment. A fixed environment token must remain valid for the run. For a projected Kubernetes service account token, set `token_file` to the mounted path. The provider reopens it on refresh.
+
+Set `provider` to `aws`, `gcp` or `azure` and set `audience` to use the corresponding cloud identity. AWS requires outbound identity federation and permission for `sts:GetWebIdentityToken`. Google personal ADC uses its OAuth client ID as the audience, so omit `audience` for that case. Azure managed identities can use `AZURE_CLIENT_ID` to select a user-assigned identity.
+
+For external OAuth2 client credentials, set `provider = "oauth2"`, configure `issuer`, and supply `STREAMNATIVE_OIDC_CLIENT_ID` and `STREAMNATIVE_OIDC_CLIENT_SECRET` through the environment. The issuer must return a JWT access token.
+
+Tokens stay in memory. The provider refreshes on demand before JWT expiry or the earlier OAuth2 expiry. HTTP 401 clears the provider cache for the next request without retrying the failed operation. Azure Managed Identity may return the same JWT from its SDK cache. HTTP 403 leaves the token cache intact.
+
 {{ .SchemaMarkdown | trimspace }}

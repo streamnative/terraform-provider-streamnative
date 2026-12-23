@@ -234,6 +234,20 @@ func init() {
 func Provider() *schema.Provider {
 	provider := &schema.Provider{
 		Schema: map[string]*schema.Schema{
+			"workload_identity": {
+				Type:        schema.TypeList,
+				Optional:    true,
+				MaxItems:    1,
+				Description: "Authenticate with an external JWT instead of StreamNative service account credentials.",
+				Elem: &schema.Resource{Schema: map[string]*schema.Schema{
+					"provider":   oidcOption("PROVIDER", "External token source: env, github, aws, gcp, azure or oauth2."),
+					"token_file": oidcOption("TOKEN_FILE", "Path to a rotating JWT file."),
+					"token_env":  oidcOption("TOKEN_ENV", "Environment variable name containing the JWT. Defaults to STREAMNATIVE_OIDC_TOKEN for env."),
+					"audience":   oidcOption("AUDIENCE", "Audience requested from the external identity provider."),
+					"issuer":     oidcOption("ISSUER", "HTTPS issuer for external OAuth2 client credentials."),
+					"scope":      oidcOption("SCOPE", "Space-separated scopes for external OAuth2 client credentials."),
+				}},
+			},
 			"key_file_path": {
 				Type:        schema.TypeString,
 				Optional:    true,
@@ -311,6 +325,12 @@ func providerConfigure(d *schema.ResourceData, terraformVersion string) (interfa
 	clientId := d.Get("client_id").(string)
 	clientSecret := d.Get("client_secret").(string)
 	keyFilePath := d.Get("key_file_path").(string)
+	if cfg, enabled := workloadConfig(d); enabled {
+		if clientId != "" || clientSecret != "" || keyFilePath != "" {
+			return nil, diag.Errorf("choose either workload_identity or StreamNative service account credentials")
+		}
+		return configureWorkload(defaultAPIServer, cfg)
+	}
 	configDir, err := getConfigDir(clientId, clientSecret, keyFilePath)
 	if err != nil {
 		return nil, diag.FromErr(err)
