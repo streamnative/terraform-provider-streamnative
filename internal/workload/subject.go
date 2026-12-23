@@ -103,7 +103,7 @@ func (w Config) rawSource(client *http.Client) (rawJWTSource, error) {
 		}), nil
 	case "azure":
 		return lazySource(func(context.Context) (rawJWTSource, error) {
-			return azureSource(w.Audience)
+			return azureSource(client, w.Audience)
 		}), nil
 	case "gcp":
 		return lazySource(func(context.Context) (rawJWTSource, error) {
@@ -146,20 +146,18 @@ func awsSource(ctx context.Context, audience string) (rawJWTSource, error) {
 	}, nil
 }
 
-func azureSource(audience string) (rawJWTSource, error) {
-	var opts azidentity.ManagedIdentityCredentialOptions
-	if id := os.Getenv("AZURE_CLIENT_ID"); id != "" {
-		opts.ID = azidentity.ClientID(id)
-	}
-	c, err := azidentity.NewManagedIdentityCredential(&opts)
+func azureSource(client *http.Client, audience string) (rawJWTSource, error) {
+	opts := &azidentity.DefaultAzureCredentialOptions{}
+	opts.Transport = client
+	c, err := azidentity.NewDefaultAzureCredential(opts)
 	if err != nil {
-		return nil, errors.New("initialize Azure managed identity; check AZURE_CLIENT_ID")
+		return nil, errors.New("initialize DefaultAzureCredential; check AZURE_TOKEN_CREDENTIALS")
 	}
 	request := policy.TokenRequestOptions{Scopes: []string{strings.TrimSuffix(audience, "/") + "/.default"}}
 	return func(ctx context.Context) (string, error) {
 		t, err := c.GetToken(ctx, request)
 		if err != nil {
-			return "", errors.New("obtain Azure managed identity token; check identity and application audience")
+			return "", errors.New("obtain Azure access token; check Azure credentials and resource audience")
 		}
 		return t.Token, nil
 	}, nil

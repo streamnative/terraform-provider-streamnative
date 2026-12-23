@@ -114,9 +114,9 @@ provider "streamnative" {
 }
 ```
 
-### Azure managed identity
+### Azure
 
-Set `audience` to the Azure resource URI. To select a user-assigned managed identity, set `AZURE_CLIENT_ID` to its client ID.
+Use the Azure resource URI as the audience. The Azure SDK's [DefaultAzureCredential](https://learn.microsoft.com/en-us/azure/developer/go/sdk/authentication/credential-chains) tries environment credentials, workload identity, managed identity, and then developer tools such as Azure CLI.
 
 ```terraform
 provider "streamnative" {
@@ -126,6 +126,10 @@ provider "streamnative" {
   }
 }
 ```
+
+- For local development, run `az login`. Set `AZURE_TOKEN_CREDENTIALS=AzureCLICredential` to use only that login.
+- On AKS with Microsoft Entra Workload ID, the webhook supplies `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_FEDERATED_TOKEN_FILE`. Set `AZURE_TOKEN_CREDENTIALS=WorkloadIdentityCredential` to require this source.
+- To use only managed identity, set `AZURE_TOKEN_CREDENTIALS=ManagedIdentityCredential`. Unset `AZURE_CLIENT_ID` for a system-assigned identity or set it to the client ID of a user-assigned identity.
 
 ### External OAuth2 client credentials
 

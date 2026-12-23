@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -158,9 +159,11 @@ func TestWorkloadSDKs(t *testing.T) {
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
 	t.Setenv("GCE_METADATA_HOST", server.Listener.Addr().String())
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("AZURE_TOKEN_CREDENTIALS", "ManagedIdentityCredential")
 	t.Setenv("IDENTITY_ENDPOINT", server.URL+"/azure")
 	t.Setenv("IDENTITY_HEADER", "test")
 	t.Setenv("AZURE_CLIENT_ID", "")
+	require.NoError(t, os.Unsetenv("AZURE_CLIENT_ID"))
 	for provider, calls := range map[string]*atomic.Int32{"aws": &awsCalls, "azure": &azureCalls, "gcp": &googleCalls} {
 		t.Run(provider, func(t *testing.T) {
 			cfg := Config{Provider: provider, Audience: "target"}
@@ -238,4 +241,66 @@ func TestWorkloadGoogleUserADC(t *testing.T) {
 func newTestCache(cfg Config) (*tokenCache, error) {
 	s, err := cfg.subjectSource(http.DefaultClient)
 	return newTokenCache(s), err
+}
+
+func TestWorkloadAzureCLI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX az stub")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("AZURE_TOKEN_CREDENTIALS", "AzureCLICredential")
+	t.Setenv("AZURE_TENANT_ID", "")
+	script := `#!/bin/sh
+case "$*" in
+  *"--resource api://test"*) echo '{"accessToken":"cli-token","expires_on":2100000000}' ;;
+  *) exit 1 ;;
+esac
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "az"), []byte(script), 0700))
+	cfg := Config{Provider: "azure", Audience: "api://test/"}
+	src, err := cfg.rawSource(http.DefaultClient)
+	require.NoError(t, err)
+	token, err := src(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "cli-token", token)
+	t.Setenv("AZURE_TOKEN_CREDENTIALS", "invalid")
+	_, err = azureSource(http.DefaultClient, cfg.Audience)
+	require.ErrorContains(t, err, "AZURE_TOKEN_CREDENTIALS")
+}
+
+func TestWorkloadAzureFederatedToken(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(file, []byte("projected-token"), 0600))
+	// Exercise the default chain with the environment injected by the AKS webhook.
+	for _, key := range []string{"AZURE_TOKEN_CREDENTIALS", "AZURE_CLIENT_SECRET", "AZURE_CLIENT_CERTIFICATE_PATH", "AZURE_USERNAME"} {
+		t.Setenv(key, "")
+		require.NoError(t, os.Unsetenv(key))
+	}
+	t.Setenv("AZURE_CLIENT_ID", "00000000-0000-0000-0000-000000000001")
+	t.Setenv("AZURE_TENANT_ID", "test-tenant")
+	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", file)
+	t.Setenv("AZURE_AUTHORITY_HOST", "https://login.microsoftonline.com/")
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch {
+		case r.URL.Path == "/common/discovery/instance":
+			body = `{"tenant_discovery_endpoint":"https://login.microsoftonline.com/test-tenant/v2.0/.well-known/openid-configuration","metadata":[{"preferred_network":"login.microsoftonline.com","preferred_cache":"login.microsoftonline.com","aliases":["login.microsoftonline.com"]}]}`
+		case strings.HasSuffix(r.URL.Path, "/openid-configuration"):
+			body = `{"authorization_endpoint":"https://login.microsoftonline.com/test-tenant/oauth2/v2.0/authorize","token_endpoint":"https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token","issuer":"https://login.microsoftonline.com/test-tenant/v2.0"}`
+		case strings.HasSuffix(r.URL.Path, "/token"):
+			defer r.Body.Close()
+			require.Equal(t, "projected-token", r.PostFormValue("client_assertion"))
+			require.Contains(t, r.PostFormValue("scope"), "api://test/.default")
+			body = `{"access_token":"entra-token","token_type":"Bearer","expires_in":3600}`
+		default:
+			t.Fatalf("unexpected Azure request: %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	src, err := azureSource(client, "api://test")
+	require.NoError(t, err)
+	token, err := src(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "entra-token", token)
 }
