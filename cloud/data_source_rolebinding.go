@@ -6,7 +6,7 @@ import (
 
 	"strings"
 
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 	"github.com/streamnative/terraform-provider-streamnative/cloud/rbac"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"

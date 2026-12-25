@@ -1,8 +1,7 @@
 package cloud
 
 import (
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud"
-	cloudv1alpha1 "github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	cloudv1alpha1 "github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 )
 
 func flattenPrivateService(in *cloudv1alpha1.PrivateService) []interface{} {
@@ -67,7 +66,7 @@ func convertGateway(val interface{}) *cloudv1alpha1.Gateway {
 				Access: cloudv1alpha1.AccessType(defaultGatewayItemMap["access"].(string)),
 			}
 		}
-		if access == string(cloud.PrivateAccess) {
+		if access == string(cloudv1alpha1.PrivateAccess) {
 			gateway.PrivateService = convertPrivateService(defaultGatewayItemMap["private_service"])
 		}
 		return &gateway

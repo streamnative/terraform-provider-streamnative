@@ -15,7 +15,7 @@
 package cloud
 
 import (
-	cloudv1alpha1 "github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	cloudv1alpha1 "github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 )
 
 func flattenPulsarClusterConfig(in *cloudv1alpha1.Config) []interface{} {

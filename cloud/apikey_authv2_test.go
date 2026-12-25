@@ -28,17 +28,14 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/lestrrat-go/jwx/v2/jwe"
 	"github.com/lestrrat-go/jwx/v2/jwk"
-	cloudapi "github.com/streamnative/cloud-api-server/pkg/apis/cloud"
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
-	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 )
 
 type apiKeyTestFactory struct {
-	cmdutil.Factory
 	config *rest.Config
 }
 
@@ -87,7 +84,7 @@ func TestApiKeyCreateAuthMode(t *testing.T) {
 						assert.Equal(t, tt.instance, apiKey.Spec.InstanceName)
 						assert.Equal(t, "test-sa", apiKey.Spec.ServiceAccountName)
 						if tt.instance == "" {
-							assert.Equal(t, "v2", apiKey.Annotations[cloudapi.AnnotationAuthMode])
+							assert.Equal(t, "v2", apiKey.Annotations[v1alpha1.AnnotationAuthMode])
 						} else {
 							assert.Empty(t, apiKey.Annotations)
 						}

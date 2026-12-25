@@ -23,8 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud"
-	cloudv1alpha1 "github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	cloudv1alpha1 "github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 )
 
 func dataSourcePulsarGateway() *schema.Resource {
@@ -120,7 +119,7 @@ func dataSourcePulsarGatewayRead(ctx context.Context, d *schema.ResourceData, me
 		}
 	}
 
-	if pg.Spec.Access == cloudv1alpha1.AccessType(cloud.PrivateAccess) {
+	if pg.Spec.Access == cloudv1alpha1.PrivateAccess {
 		if pg.Spec.PrivateService != nil {
 			d.Set("private_service", flattenPrivateService(pg.Spec.PrivateService))
 			if pg.Status.PrivateServiceIds != nil {

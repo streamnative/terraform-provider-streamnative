@@ -23,8 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
-	pulsarv1alpha1 "github.com/streamnative/sn-operator/api/pulsar/v1alpha1"
+	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -140,7 +139,7 @@ func resourceCatalogCreate(ctx context.Context, d *schema.ResourceData, meta int
 			Namespace: namespace,
 		},
 		Spec: v1alpha1.CatalogSpec{
-			Mode: pulsarv1alpha1.TableMode(mode),
+			Mode: v1alpha1.TableMode(mode),
 		},
 	}
 
@@ -363,7 +362,7 @@ func resourceCatalogUpdate(ctx context.Context, d *schema.ResourceData, meta int
 		return diag.FromErr(fmt.Errorf("ERROR_GET_CATALOG_ON_UPDATE: %w", err))
 	}
 
-	catalog.Spec.Mode = pulsarv1alpha1.TableMode(mode)
+	catalog.Spec.Mode = v1alpha1.TableMode(mode)
 
 	// Update Unity configuration
 	if d.Get("unity_uri").(string) != "" {

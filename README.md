@@ -30,7 +30,7 @@ Founded in 2019 by the original creators of Apache Pulsar, [StreamNative](https:
 ## FAQ
 
 ### Why don't you use this framework https://github.com/hashicorp/terraform-plugin-framework?
-This project relies on the cloud-cli project, cloud-cli doesn't work with go 1.20 yet, I tried to use the old version in the project but failed, we should consider migrating to this framework in the future.
+The provider was first built on libraries that held it to the older SDK. It now uses only public modules, so migrating to this framework is possible future work.
 
 ### Why don't you use the latest version https://github.com/hashicorp/terraform-plugin-sdk/tree/v2.31.0?
-This project relies on the cloud-cli project, cloud-cli doesn't work with go 1.20 yet.
+The provider was first built on libraries that held it to an older version. They are no longer used, so upgrading is possible future work.

@@ -27,9 +27,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud"
-	cloudv1alpha1 "github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
-	cloudclient "github.com/streamnative/cloud-api-server/pkg/client/clientset_generated/clientset"
+	cloudv1alpha1 "github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
+	cloudclient "github.com/streamnative/cloud-api-sdk-go/clientset/versioned"
 )
 
 func resourcePulsarGateway() *schema.Resource {
@@ -153,7 +152,7 @@ func resourcePulsarGatewayCreate(ctx context.Context, d *schema.ResourceData, me
 			},
 		},
 	}
-	if access == string(cloud.PrivateAccess) {
+	if access == string(cloudv1alpha1.PrivateAccess) {
 		pulsarGateway.Spec.PrivateService = convertPrivateService(d.Get("private_service"))
 	}
 
@@ -226,7 +225,7 @@ func resourcePulsarGatewayUpdate(ctx context.Context, d *schema.ResourceData, me
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_INIT_CLIENT_ON_UPDATE_PULSAR_GATEWAY: %w", err))
 	}
-	if access != string(cloud.PrivateAccess) || !d.HasChange("private_service") {
+	if access != string(cloudv1alpha1.PrivateAccess) || !d.HasChange("private_service") {
 		return nil
 	}
 	pg, err := clientSet.CloudV1alpha1().PulsarGateways(namespace).Get(ctx, name, metav1.GetOptions{})
