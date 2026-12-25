@@ -275,18 +275,14 @@ func Provider() *schema.Provider {
 			"streamnative_secret":                  dataSourceSecret(),
 		},
 	}
-	provider.ConfigureContextFunc = func(ctx context.Context, d *schema.ResourceData) (interface{}, diag.Diagnostics) {
-		return providerConfigure(ctx, d, provider.TerraformVersion)
-	}
+	provider.ConfigureContextFunc = providerConfigure
 	return provider
 }
 
 // requestTimeout is the timeout of each Cloud API request.
 const requestTimeout = 30 * time.Second
 
-func providerConfigure(ctx context.Context, d *schema.ResourceData, terraformVersion string) (interface{}, diag.Diagnostics) {
-	_ = terraformVersion
-
+func providerConfigure(ctx context.Context, d *schema.ResourceData) (interface{}, diag.Diagnostics) {
 	// The issuer, audience and API server default to production and are
 	// overridden by GLOBAL_DEFAULT_ISSUER, GLOBAL_DEFAULT_AUDIENCE and
 	// GLOBAL_DEFAULT_API_SERVER when those are set.

@@ -119,7 +119,7 @@ func dataSourcePulsarGatewayRead(ctx context.Context, d *schema.ResourceData, me
 		}
 	}
 
-	if pg.Spec.Access == cloudv1alpha1.AccessType(cloudv1alpha1.PrivateAccess) {
+	if pg.Spec.Access == cloudv1alpha1.PrivateAccess {
 		if pg.Spec.PrivateService != nil {
 			d.Set("private_service", flattenPrivateService(pg.Spec.PrivateService))
 			if pg.Status.PrivateServiceIds != nil {

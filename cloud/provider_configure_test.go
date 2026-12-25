@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,7 +50,10 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": f.URL + "/", "token_endpoint": f.URL + "/oauth/token"})
 	})
 	mux.HandleFunc("/oauth/token", func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, r.ParseForm())
+		if !assert.NoError(t, r.ParseForm()) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		g := map[string]string{}
 		for k := range r.PostForm {
 			g[k] = r.PostForm.Get(k)
@@ -63,14 +67,17 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "access_denied"})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"access_token": "token-1", "token_type": "Bearer", "expires_in": 3600})
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"access_token": "token-1", "token_type": "Bearer", "expires_in": 3600,
+		})
 	})
 	mux.HandleFunc("/apis/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.apiAuth = append(f.apiAuth, r.Header.Get("Authorization"))
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"kind":"Organization","apiVersion":"cloud.streamnative.io/v1alpha1","metadata":{"name":"o"}}`))
+		_, _ = w.Write([]byte(`{"kind":"Organization","apiVersion":"cloud.streamnative.io/v1alpha1",
+			"metadata":{"name":"o"}}`))
 	})
 	f.Server = httptest.NewServer(mux)
 	t.Cleanup(f.Close)
@@ -93,7 +100,7 @@ func setupConfigureTest(t *testing.T, f *fakeCloud) string {
 
 func configure(t *testing.T, raw map[string]interface{}) (*providerMeta, error) {
 	d := schema.TestResourceDataRaw(t, Provider().Schema, raw)
-	meta, diags := providerConfigure(context.Background(), d, "test")
+	meta, diags := providerConfigure(context.Background(), d)
 	if diags.HasError() {
 		return nil, &diagError{diags[0].Summary}
 	}
@@ -125,16 +132,20 @@ func TestProviderConfigureCredentials(t *testing.T) {
 		raw     map[string]interface{}
 		wantErr string
 	}{
-		{name: "client id and secret", raw: map[string]interface{}{"client_id": "test-client", "client_secret": "test-secret"}},
+		{name: "client id and secret", raw: map[string]interface{}{
+			"client_id": "test-client", "client_secret": "test-secret"}},
 		{name: "client id and secret win over key file", raw: map[string]interface{}{
 			"client_id": "test-client", "client_secret": "test-secret", "key_file_path": "/does/not/exist"}},
 		{name: "key file path", raw: map[string]interface{}{"key_file_path": goodKey}},
 		{name: "key file file:// URL", raw: map[string]interface{}{"key_file_path": "file://" + goodKey}},
 		{name: "key file data://", raw: map[string]interface{}{"key_file_path": "data://" + string(keyData)}},
-		{name: "client id without secret uses key file", raw: map[string]interface{}{"client_id": "other", "key_file_path": goodKey}},
+		{name: "client id without secret uses key file", raw: map[string]interface{}{
+			"client_id": "other", "key_file_path": goodKey}},
 		{name: "no credentials", raw: map[string]interface{}{}, wantErr: "key_file_path"},
-		{name: "wrong secret fails at configure", raw: map[string]interface{}{"client_id": "test-client", "client_secret": "wrong"}, wantErr: "access_denied"},
-		{name: "missing key file", raw: map[string]interface{}{"key_file_path": filepath.Join(keyDir, "missing.json")}, wantErr: "key file"},
+		{name: "wrong secret fails at configure", raw: map[string]interface{}{
+			"client_id": "test-client", "client_secret": "wrong"}, wantErr: "access_denied"},
+		{name: "missing key file", raw: map[string]interface{}{
+			"key_file_path": filepath.Join(keyDir, "missing.json")}, wantErr: "key file"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeCloud(t)
@@ -157,13 +168,16 @@ func TestProviderConfigureCredentials(t *testing.T) {
 					"client_secret": "test-secret", "audience": "test-audience",
 				}, f.grants[0])
 
-				// API requests carry the token, which is reused.
+				// Both clients share the provider's token source.
 				cs, err := getClientSet(getFactoryFromMeta(meta))
 				require.NoError(t, err)
-				for i := 0; i < 2; i++ {
-					_, err = cs.CloudV1alpha1().Organizations().Get(context.Background(), "o", metav1.GetOptions{})
-					require.NoError(t, err)
-				}
+				_, err = cs.CloudV1alpha1().Organizations().Get(t.Context(), "o", metav1.GetOptions{})
+				require.NoError(t, err)
+				client, err := getDynamicClient(getFactoryFromMeta(meta))
+				require.NoError(t, err)
+				orgs := client.Resource(v1alpha1.SchemeGroupVersion.WithResource("organizations"))
+				_, err = orgs.Get(t.Context(), "o", metav1.GetOptions{})
+				require.NoError(t, err)
 				assert.Equal(t, []string{"Bearer token-1", "Bearer token-1"}, f.apiAuth)
 				assert.Len(t, f.grants, 1)
 			}

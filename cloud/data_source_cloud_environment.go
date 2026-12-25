@@ -25,19 +25,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 )
-
-// selfHostedFields maps the self_hosted attributes to the fields of status.selfHosted.
-var selfHostedFields = map[string]string{
-	"vm_tenant_id":           "vmTenantID",
-	"vminsert_url":           "vminsertURL",
-	"vminsert_audience":      "vminsertAudience",
-	"loki_bucket":            "lokiBucket",
-	"loki_bucket_region":     "lokiBucketRegion",
-	"loki_bucket_account_id": "lokiBucketAccountID",
-}
 
 func dataSourceCloudEnvironment() *schema.Resource {
 	return &schema.Resource{
@@ -183,22 +171,16 @@ func dataSourceCloudEnvironment() *schema.Resource {
 func dataSourceCloudEnvironmentRead(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	namespace := d.Get("organization").(string)
 	name := d.Get("name").(string)
-	// The dynamic client keeps status fields that the vendored API types do not know yet, such as status.selfHosted.
-	client, err := getDynamicClient(getFactoryFromMeta(meta))
+	client, err := getClientSet(getFactoryFromMeta(meta))
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_INIT_CLIENT_ON_READ_CLOUD_ENVIRONMENT: %w", err))
 	}
-	object, err := client.Resource(v1alpha1.SchemeGroupVersion.WithResource("cloudenvironments")).
-		Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	cloudEnvironment, err := client.CloudV1alpha1().CloudEnvironments(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			d.SetId("")
 			return nil
 		}
-		return diag.FromErr(fmt.Errorf("ERROR_READ_CLOUD_ENVIRONMENT: %w", err))
-	}
-	cloudEnvironment := &v1alpha1.CloudEnvironment{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, cloudEnvironment); err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_READ_CLOUD_ENVIRONMENT: %w", err))
 	}
 
@@ -221,11 +203,7 @@ func dataSourceCloudEnvironmentRead(ctx context.Context, d *schema.ResourceData,
 		}
 	}
 
-	selfHosted, err := flattenSelfHosted(object)
-	if err != nil {
-		return diag.FromErr(fmt.Errorf("ERROR_READ_CLOUD_ENVIRONMENT_SELF_HOSTED: %w", err))
-	}
-	if err := d.Set("self_hosted", selfHosted); err != nil {
+	if err := d.Set("self_hosted", flattenSelfHosted(cloudEnvironment.Status.SelfHosted)); err != nil {
 		return diag.FromErr(fmt.Errorf("ERROR_READ_CLOUD_ENVIRONMENT_SELF_HOSTED: %w", err))
 	}
 
@@ -234,18 +212,16 @@ func dataSourceCloudEnvironmentRead(ctx context.Context, d *schema.ResourceData,
 	return nil
 }
 
-func flattenSelfHosted(object *unstructured.Unstructured) ([]interface{}, error) {
-	status, found, err := unstructured.NestedMap(object.Object, "status", "selfHosted")
-	if err != nil || !found {
-		return nil, err
+func flattenSelfHosted(status *v1alpha1.SelfHostedEnvironmentStatus) []interface{} {
+	if status == nil {
+		return nil
 	}
-	selfHosted := map[string]interface{}{}
-	for attribute, field := range selfHostedFields {
-		value, _, err := unstructured.NestedString(status, field)
-		if err != nil {
-			return nil, err
-		}
-		selfHosted[attribute] = value
-	}
-	return []interface{}{selfHosted}, nil
+	return []interface{}{map[string]interface{}{
+		"vm_tenant_id":           status.VMTenantID,
+		"vminsert_url":           status.VminsertURL,
+		"vminsert_audience":      status.VminsertAudience,
+		"loki_bucket":            status.LokiBucket,
+		"loki_bucket_region":     status.LokiBucketRegion,
+		"loki_bucket_account_id": status.LokiBucketAccountID,
+	}}
 }

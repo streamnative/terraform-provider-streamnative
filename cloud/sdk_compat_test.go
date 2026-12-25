@@ -46,8 +46,8 @@ func TestUsesUrsaEngine(t *testing.T) {
 		{nil, false},
 	} {
 		meta := metav1.ObjectMeta{Annotations: tt.annotations}
-		assert.Equal(t, tt.want, usesUrsaEngine(&cloudv1alpha1.PulsarInstance{ObjectMeta: meta}), "instance %v", tt.annotations)
-		assert.Equal(t, tt.want, usesUrsaEngine(&cloudv1alpha1.PulsarCluster{ObjectMeta: meta}), "cluster %v", tt.annotations)
+		assert.Equal(t, tt.want, usesUrsaEngine(&cloudv1alpha1.PulsarInstance{ObjectMeta: meta}), "instance %v", meta)
+		assert.Equal(t, tt.want, usesUrsaEngine(&cloudv1alpha1.PulsarCluster{ObjectMeta: meta}), "cluster %v", meta)
 	}
 }
 
