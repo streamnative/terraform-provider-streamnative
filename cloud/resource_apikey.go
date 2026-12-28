@@ -27,8 +27,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/lestrrat-go/jwx/v2/jwe"
-	cloudapi "github.com/streamnative/cloud-api-server/pkg/apis/cloud"
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 	"github.com/streamnative/terraform-provider-streamnative/cloud/util"
 	"github.com/xhit/go-str2duration/v2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -190,10 +189,10 @@ func resourceApiKeyCreate(ctx context.Context, d *schema.ResourceData, m interfa
 		if err != nil {
 			return diag.FromErr(fmt.Errorf("ERROR_READ_ORGANIZATION_ON_CREATE_API_KEY: %w", err))
 		}
-		if !org.IsAuthV2Enabled() {
+		if !orgAuthV2Enabled(org) {
 			return diag.Errorf("instance_name is required when AuthV2 is not enabled for organization %q", namespace)
 		}
-		ak.Annotations = map[string]string{cloudapi.AnnotationAuthMode: "v2"}
+		ak.Annotations = map[string]string{v1alpha1.AnnotationAuthMode: "v2"}
 	}
 	r1 := regexp.MustCompile(`^(\d+.)(s|m|h|d)$`)
 	t := time.Now()

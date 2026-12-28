@@ -3,7 +3,7 @@ package rbac
 import (
 	"testing"
 
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"k8s.io/utils/ptr"
 )
@@ -30,12 +30,20 @@ func TestParser(t *testing.T) {
 			Apikey: &v1alpha1.CloudApiKeyAttributes{
 				Name: ptr.To("api-key-1"),
 			},
+			SQLWorkspace: &v1alpha1.CloudSQLWorkspaceAttributes{Name: ptr.To("workspace-1")},
+			User:         &v1alpha1.CloudUserAttributes{Name: ptr.To("user-1")},
+			WorkloadServiceAccount: &v1alpha1.CloudWorkloadServiceAccountAttributes{
+				Name: ptr.To("workload-1"),
+			},
 		},
 	}
 
 	raw, updated := ParseToRaw(restriction)
 	assert.True(t, updated)
 	assert.NotNil(t, raw)
+	assert.Equal(t, "workspace-1", raw["cloud_sqlworkspace_name"])
+	assert.Equal(t, "user-1", raw["cloud_user_name"])
+	assert.Equal(t, "workload-1", raw["cloud_workloadserviceaccount_name"])
 	parsedRestriction, updated := ParseToResourceNameRestriction(raw)
 	assert.True(t, updated)
 	assert.NotNil(t, parsedRestriction)

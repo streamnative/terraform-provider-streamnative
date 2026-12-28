@@ -24,8 +24,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov5"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
-	cloudapi "github.com/streamnative/cloud-api-server/pkg/apis/cloud"
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -76,7 +75,7 @@ func TestManagedSecretStateMigration(t *testing.T) {
 		},
 		{
 			name:        "encrypted state preserves the baseline",
-			annotations: map[string]string{cloudapi.AnnotationSecretEncryption: "true"},
+			annotations: map[string]string{v1alpha1.AnnotationSecretEncryption: "true"},
 			priorData:   map[string]interface{}{"token": "sample"},
 			priorInput:  map[string]interface{}{"token": "sample"},
 			remoteData:  map[string]string{"token": "fixture-ciphertext"},
@@ -84,13 +83,13 @@ func TestManagedSecretStateMigration(t *testing.T) {
 		},
 		{
 			name:        "encrypted state without a baseline does not copy ciphertext",
-			annotations: map[string]string{cloudapi.AnnotationSecretEncryption: "true"},
+			annotations: map[string]string{v1alpha1.AnnotationSecretEncryption: "true"},
 			priorData:   map[string]interface{}{"token": "fixture-ciphertext"},
 			remoteData:  map[string]string{"token": "fixture-ciphertext"},
 		},
 		{
 			name:        "partial encryption metadata prevents capture",
-			annotations: map[string]string{cloudapi.AnnotationKMSEncryptedDEK: "fixture-dek"},
+			annotations: map[string]string{v1alpha1.AnnotationKMSEncryptedDEK: "fixture-dek"},
 			priorData:   map[string]interface{}{"token": "sample"},
 			remoteData:  map[string]string{"token": "sample"},
 		},

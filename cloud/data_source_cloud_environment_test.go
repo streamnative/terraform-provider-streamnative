@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
-	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 )
 
 func TestCloudEnvironmentDataSourceSelfHosted(t *testing.T) {
@@ -64,14 +63,14 @@ func TestCloudEnvironmentDataSourceSelfHosted(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	factory := cloudEnvironmentTestFactory{config: &rest.Config{Host: server.URL}}
+	meta := &providerMeta{restConfig: &rest.Config{Host: server.URL}}
 	read := func(name string) *schema.ResourceData {
 		source := dataSourceCloudEnvironment()
 		data := schema.TestResourceDataRaw(t, source.Schema, map[string]interface{}{
 			"organization": "o-example",
 			"name":         name,
 		})
-		require.Empty(t, source.ReadContext(context.Background(), data, factory))
+		require.Empty(t, source.ReadContext(context.Background(), data, meta))
 		return data
 	}
 
@@ -90,13 +89,4 @@ func TestCloudEnvironmentDataSourceSelfHosted(t *testing.T) {
 	data = read("managed")
 	assert.Equal(t, "us-east-2", data.Get("region"))
 	assert.Empty(t, data.Get("self_hosted"))
-}
-
-type cloudEnvironmentTestFactory struct {
-	cmdutil.Factory
-	config *rest.Config
-}
-
-func (f cloudEnvironmentTestFactory) ToRESTConfig() (*rest.Config, error) {
-	return f.config, nil
 }

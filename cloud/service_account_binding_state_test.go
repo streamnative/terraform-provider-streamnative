@@ -17,7 +17,7 @@ package cloud
 import (
 	"testing"
 
-	"github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	"github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 )
 
 func TestIsServiceAccountBindingReadyWithIAMAccount(t *testing.T) {

@@ -26,7 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 
-	cloudv1alpha1 "github.com/streamnative/cloud-api-server/pkg/apis/cloud/v1alpha1"
+	cloudv1alpha1 "github.com/streamnative/cloud-api-sdk-go/apis/cloud/v1alpha1"
 )
 
 var (
@@ -76,8 +76,8 @@ func DataSourceGetResources(ctx context.Context, d *schema.ResourceData, meta in
 		return diag.FromErr(fmt.Errorf("ERROR_INIT_CLIENT_ON_READ_RESOURCES: %w", err))
 	}
 	l, err := dynamicClient.Resource(k8sschema.GroupVersionResource{
-		Group:    cloudv1alpha1.ApiVersion.GroupVersion.Group,
-		Version:  cloudv1alpha1.ApiVersion.GroupVersion.Version,
+		Group:    cloudv1alpha1.SchemeGroupVersion.Group,
+		Version:  cloudv1alpha1.SchemeGroupVersion.Version,
 		Resource: resource,
 	}).Namespace(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {

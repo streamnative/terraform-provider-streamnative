@@ -16,25 +16,15 @@ package cloud
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
+	"time"
 
-	"github.com/99designs/keyring"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
-	"github.com/streamnative/cloud-cli/pkg/auth"
-	"github.com/streamnative/cloud-cli/pkg/auth/store"
-	"github.com/streamnative/cloud-cli/pkg/config"
-	"github.com/streamnative/cloud-cli/pkg/plugin"
-	"k8s.io/cli-runtime/pkg/genericclioptions"
+	"github.com/streamnative/cloud-api-sdk-go/auth"
+	"github.com/streamnative/cloud-api-sdk-go/config"
 	"k8s.io/client-go/rest"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	cmdutil "k8s.io/kubectl/pkg/cmd/util"
-	"k8s.io/utils/clock"
 )
 
 const (
@@ -43,8 +33,6 @@ const (
 	GlobalDefaultAPIServer                = "https://api.streamnative.cloud"
 	GlobalDefaultCertificateAuthorityData = ``
 	ServiceAccountAdminAnnotation         = "annotations.cloud.streamnative.io/service-account-role"
-	ServiceName                           = "StreamNative"
-	KeychainName                          = "terraform"
 )
 
 var descriptions map[string]string
@@ -287,179 +275,58 @@ func Provider() *schema.Provider {
 			"streamnative_secret":                  dataSourceSecret(),
 		},
 	}
-	provider.ConfigureContextFunc = func(_ context.Context, d *schema.ResourceData) (interface{}, diag.Diagnostics) {
-		return providerConfigure(d, provider.TerraformVersion)
-	}
+	provider.ConfigureContextFunc = providerConfigure
 	return provider
 }
 
-func providerConfigure(d *schema.ResourceData, terraformVersion string) (interface{}, diag.Diagnostics) {
-	_ = terraformVersion
+// requestTimeout is the timeout of each Cloud API request.
+const requestTimeout = 30 * time.Second
 
-	defaultIssuer := os.Getenv("GLOBAL_DEFAULT_ISSUER")
-	if defaultIssuer == "" {
-		defaultIssuer = GlobalDefaultIssuer
+func providerConfigure(ctx context.Context, d *schema.ResourceData) (interface{}, diag.Diagnostics) {
+	// The issuer, audience and API server default to production and are
+	// overridden by GLOBAL_DEFAULT_ISSUER, GLOBAL_DEFAULT_AUDIENCE and
+	// GLOBAL_DEFAULT_API_SERVER when those are set.
+	cfg := config.Default(
+		config.WithIssuer(GlobalDefaultIssuer),
+		config.WithAudience(GlobalDefaultAudience),
+		config.WithAPIServer(GlobalDefaultAPIServer),
+		config.FromEnvironment(),
+	)
+	if GlobalDefaultCertificateAuthorityData != "" {
+		cfg.CAData = []byte(GlobalDefaultCertificateAuthorityData)
 	}
-	defaultAudience := os.Getenv("GLOBAL_DEFAULT_AUDIENCE")
-	if defaultAudience == "" {
-		defaultAudience = GlobalDefaultAudience
-	}
-	defaultAPIServer := os.Getenv("GLOBAL_DEFAULT_API_SERVER")
-	if defaultAPIServer == "" {
-		defaultAPIServer = GlobalDefaultAPIServer
-	}
+
+	// client_id and client_secret take precedence over key_file_path.
 	clientId := d.Get("client_id").(string)
 	clientSecret := d.Get("client_secret").(string)
 	keyFilePath := d.Get("key_file_path").(string)
-	configDir, err := getConfigDir(clientId, clientSecret, keyFilePath)
+	var creds auth.Credentials
+	switch {
+	case clientId != "" && clientSecret != "":
+		creds = auth.FromClientSecret(clientId, clientSecret)
+	case keyFilePath != "":
+		creds = auth.FromKeyFile(keyFilePath)
+	default:
+		return nil, diag.Errorf("either key_file_path, or both client_id and client_secret, must be set")
+	}
+
+	tokenSource, err := auth.NewClientCredentials(cfg.Issuer, cfg.Audience, creds)
 	if err != nil {
 		return nil, diag.FromErr(err)
 	}
-
-	var keyFile *auth.KeyFile
-	var flow *auth.ClientCredentialsFlow
-	var grant *auth.AuthorizationGrant
-	var issuer auth.Issuer
-	if clientId != "" && clientSecret != "" {
-		keyFile = &auth.KeyFile{
-			ClientID:     clientId,
-			ClientSecret: clientSecret,
-		}
-		issuer = auth.Issuer{
-			IssuerEndpoint: defaultIssuer,
-			ClientID:       keyFile.ClientID,
-			Audience:       defaultAudience,
-		}
-		authorizationGrant := &auth.AuthorizationGrant{
-			Type:              auth.GrantTypeClientCredentials,
-			ClientCredentials: keyFile,
-		}
-
-		refresher, err := auth.NewDefaultClientCredentialsGrantRefresher(issuer, clock.RealClock{})
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
-		grant, err = refresher.Refresh(authorizationGrant)
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
-	} else {
-		credsProvider := auth.NewClientCredentialsProviderFromKeyFile(keyFilePath)
-		keyFile, err = credsProvider.GetClientCredentials()
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
-		issuer = auth.Issuer{
-			IssuerEndpoint: defaultIssuer,
-			ClientID:       keyFile.ClientID,
-			Audience:       defaultAudience,
-		}
-		flow, err = auth.NewDefaultClientCredentialsFlow(issuer, keyFilePath)
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
-		grant, err = flow.Authorize()
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
+	// Get the first token now, so that wrong credentials fail here rather
+	// than on the first resource. Tokens are kept in memory and refreshed
+	// before they expire; nothing is written to disk.
+	if _, err := tokenSource.TokenContext(ctx); err != nil {
+		return nil, diag.FromErr(err)
 	}
-	streams := genericclioptions.IOStreams{
-		In:     os.Stdin,
-		Out:    os.Stdout,
-		ErrOut: os.Stderr,
-	}
-	options := config.NewConfigOptions(streams)
-	options.ConfigDir = configDir
-	options.ConfigPath = filepath.Join(configDir, "config")
-	options.BackendOverride = "file"
-	snConfig := &config.SnConfig{
-		Server:                   defaultAPIServer,
-		CertificateAuthorityData: base64.StdEncoding.EncodeToString([]byte(GlobalDefaultCertificateAuthorityData)),
-		Auth: config.Auth{
-			IssuerEndpoint: defaultIssuer,
-			Audience:       defaultAudience,
-			ClientID:       keyFile.ClientID,
-		},
-	}
-	err = options.SaveConfig(snConfig)
+	restConfig, err := config.RESTConfigForTokenSource(cfg, tokenSource)
 	if err != nil {
 		return nil, diag.FromErr(err)
 	}
-	apc := &clientcmdapi.AuthProviderConfig{
-		Name: "streamnative",
-	}
-	// Pre-check if the auth provider is already exist for avoid issue
-	// auth Provider Plugin streamnative was registered twice
-	provider, _ := rest.GetAuthProvider("", apc, nil)
-	if provider == nil {
-		err = options.Complete()
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
-	} else {
-		kr, err := makeKeyring(options.BackendOverride, options.ConfigDir)
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
-		options.Store, err = store.NewKeyringStore(kr)
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
-		options.Factory, err = plugin.NewDefaultFactory(options.Store, func() (auth.Issuer, error) {
-			return issuer, nil
-		})
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
-		err = options.ServerOptions.Complete(&options)
-		if err != nil {
-			return nil, diag.FromErr(err)
-		}
-	}
-	err = options.Store.SaveGrant(issuer.Audience, *grant)
-	if err != nil {
-		return nil, diag.FromErr(err)
-	}
-	factory := cmdutil.NewFactory(&options)
-	return factory, nil
-}
-
-func makeKeyring(backendOverride string, configDir string) (keyring.Keyring, error) {
-	var backends []keyring.BackendType
-	if backendOverride != "" {
-		backends = append(backends, keyring.BackendType(backendOverride))
-	}
-
-	return keyring.Open(keyring.Config{
-		ServiceName:              ServiceName,
-		KeychainName:             KeychainName,
-		KeychainTrustApplication: true,
-		AllowedBackends:          backends,
-		FileDir:                  filepath.Join(configDir, "credentials"),
-		FilePasswordFunc:         keyringPrompt,
-	})
-}
-
-func keyringPrompt(prompt string) (string, error) {
-	return "", nil
-}
-
-// getConfigDir generate a unique configuration directory based on the provided arguments
-func getConfigDir(clientId, clientSecret, keyFilePath string) (string, error) {
-	home, err := os.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("failed to get current working directory: %v", err)
-	}
-	combined := fmt.Sprintf("%s|%s|%s", keyFilePath, clientId, clientSecret)
-	hash := sha256.Sum256([]byte(combined))
-	dirName := fmt.Sprintf(".streamnative_%x", hash[:8])
-
-	configDir := filepath.Join(home, dirName)
-
-	if _, err := os.Stat(configDir); os.IsNotExist(err) {
-		if err = os.MkdirAll(configDir, 0755); err != nil {
-			return "", fmt.Errorf("failed to create config directory: %v", err)
-		}
-	}
-	return configDir, nil
+	restConfig.Timeout = requestTimeout
+	// Keep client-go's default User-Agent, which names the provider binary
+	// and its version.
+	restConfig.UserAgent = rest.DefaultKubernetesUserAgent()
+	return &providerMeta{restConfig: restConfig}, nil
 }

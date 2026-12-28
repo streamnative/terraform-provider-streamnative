@@ -34,7 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
-	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 )
 
 func TestOIDCProviderCreateAndImport(t *testing.T) {
@@ -348,7 +347,6 @@ func TestOIDCProviderDelete(t *testing.T) {
 }
 
 type oidcProviderTestFactory struct {
-	cmdutil.Factory
 	config *rest.Config
 }
 
